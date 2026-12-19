@@ -114,6 +114,8 @@ async function readLines(stream: ReadableStream<Uint8Array>, onLine: (line: stri
   if (rest.trim()) onLine(rest);
 }
 
+/** How many times {@link JobContext.withStack} waits out writes of a stack's files before skipping it. */
+const WRITE_WAITS = 3;
 /** Lines kept per job. Older ones are dropped; the stack's log file keeps them all. */
 const MAX_LOG_LINES = 5000;
 /** Finished jobs kept for late viewers. */
@@ -200,11 +202,20 @@ export class JobContext {
   /**
    * Hold `stack` while `fn` runs, for a job over several stacks.
    *
-   * Returns false without running `fn` when another job holds the stack. A bulk update then
-   * skips that stack rather than waiting behind, say, a long install.
+   * Returns false without running `fn` when another job, or a quick action (see
+   * {@link JobManager.hold}), holds the stack. A bulk update then skips that stack rather
+   * than waiting behind, say, a long install. A write of the stack's files (see
+   * {@link JobManager.holdFiles}) is waited for instead: it takes a moment, and skipping
+   * would leave a stack out of a backup because its env file was saved just then. Another
+   * write can begin between the wait and the claim, so the wait is retried a few times
+   * before the stack is skipped after all.
    */
   async withStack(stack: string, fn: () => Promise<void>): Promise<boolean> {
-    if (!this.manager.claim(stack, this.job.summary.id)) return false;
+    for (let attempt = 0; !this.manager.claim(stack, this.job.summary.id); attempt++) {
+      if (attempt >= WRITE_WAITS || !this.manager.heldOnlyByWrites(stack)) return false;
+      await this.manager.writesIdle(stack);
+      this.throwIfCancelled();
+    }
     try {
       await fn();
     } finally {
@@ -233,6 +244,11 @@ export class JobManager {
   private readonly holders = new Map<string, string>();
   /** Stack name → how many quick actions (not jobs) hold it now; see {@link hold}. */
   private readonly quick = new Map<string, number>();
+  /**
+   * Stack name → writes of its files in progress (see {@link holdFiles}), and a promise
+   * settled once the last of them ends.
+   */
+  private readonly writes = new Map<string, { count: number; idle: PromiseWithResolvers<void> }>();
   private readonly events = new Broadcast<JobEvent>();
   private counter = 0;
 
@@ -264,7 +280,8 @@ export class JobManager {
     // Taken outright: activeFor above found no job on it. A quick action's hold (see hold)
     // keeps out jobs that claim stacks as they go (a backup, a restore, a bulk update's
     // stacks); a job started for the stack itself is not held back by it, as before holds
-    // existed. Coordinating those with a stack delete is a change of its own.
+    // existed. Coordinating those with a stack delete is a change of its own. A file
+    // write's hold (see holdFiles) is the exception: the body waits for it below.
     if (spec.stack) this.holders.set(spec.stack, id);
     this.publish(job);
 
@@ -275,6 +292,11 @@ export class JobManager {
         // Inside the try: a log folder that cannot be created must fail this job and give
         // its stack back, not leave a job "running" forever with the stack held.
         if (spec.stack) ctx.logToStack(spec.stack);
+        // A file write that began before this job took the stack finishes first, so the
+        // job reads (and a refused deploy puts back) the files as that write left them.
+        if (spec.stack) await this.writesDone(spec.stack);
+        // Cancelled while it waited: the body never starts, so nothing of it runs.
+        ctx.throwIfCancelled();
         await body(ctx);
         this.finish(job, ctx, job.abort.signal.aborted ? "cancelled" : "done", null);
       } catch (err) {
@@ -344,6 +366,11 @@ export class JobManager {
    * A running job of another kind does not stop the action, but the hold is taken all the
    * same, so a claim made after that job ends still waits for the action.
    *
+   * The exception is a job waiting for a write of the stack's files (see {@link holdFiles})
+   * to end: its body has not started, so whatever it is for (a migration rebuilding the
+   * stack, say) is still to come, and an action run now (deleting the stack) would be
+   * undone by it. That job refuses the action whatever its kind.
+   *
    * Held this way, a stack is refused to a job's {@link JobContext.withStack} (a backup
    * skips it and says so) rather than waited for: the action takes a moment, and a check
    * made only before the action would leave a gap in which a backup could stop the app
@@ -351,7 +378,7 @@ export class JobManager {
    */
   hold(stack: string, waitFor: ReadonlySet<JobKind> | "all"): { ok: true; release: () => void } | { ok: false; busyWith: JobSummary } {
     const busyWith = this.activeFor(stack);
-    if (busyWith && (waitFor === "all" || waitFor.has(busyWith.kind))) return { ok: false, busyWith };
+    if (busyWith && (waitFor === "all" || waitFor.has(busyWith.kind) || this.writes.has(stack))) return { ok: false, busyWith };
     this.quick.set(stack, (this.quick.get(stack) ?? 0) + 1);
     let released = false;
     return {
@@ -363,6 +390,67 @@ export class JobManager {
         if (n > 0) this.quick.set(stack, n); else this.quick.delete(stack);
       },
     };
+  }
+
+  /**
+   * Hold `stack` while one of its files (an env file) is written outside any job, so that
+   * the write and every job on the stack exclude each other from start to end.
+   *
+   * Refused, with the job, when any job holds the stack: it may have checked the files
+   * already, or be about to snapshot them for a rollback that would erase this write. Once
+   * held, a job started for the stack waits for the release before its body runs (the
+   * write is short, and refusing would turn a deploy pressed just after a save into an
+   * error), and while it waits a quick action ({@link hold}) is refused whatever job it is;
+   * a job claiming the stack as it goes waits for the release too (see
+   * {@link JobContext.withStack}).
+   *
+   * Take it with no await between the decision to write and the call, and release it in a
+   * `finally` once the write has ended.
+   */
+  holdFiles(stack: string): { ok: true; release: () => void } | { ok: false; busyWith: JobSummary } {
+    const held = this.hold(stack, "all");
+    if (!held.ok) return held;
+    const entry = this.writes.get(stack) ?? { count: 0, idle: Promise.withResolvers<void>() };
+    entry.count++;
+    this.writes.set(stack, entry);
+    let released = false;
+    return {
+      ok: true,
+      release: () => {
+        if (released) return;
+        released = true;
+        held.release();
+        if (--entry.count > 0) return;
+        this.writes.delete(stack);
+        entry.idle.resolve();
+      },
+    };
+  }
+
+  /**
+   * Resolves once no write holds `stack`. Called by a job that already holds the stack, so
+   * {@link holdFiles} refuses new writes meanwhile and this cannot wait forever.
+   */
+  private async writesDone(stack: string): Promise<void> {
+    for (let entry = this.writes.get(stack); entry; entry = this.writes.get(stack)) await entry.idle.promise;
+  }
+
+  /**
+   * Resolves once no write (see {@link holdFiles}) holds `stack`, at once when none does.
+   * Unlike {@link writesDone} the caller does not hold the stack, so a new write may have
+   * begun by the time this resolves.
+   */
+  writesIdle(stack: string): Promise<void> {
+    return this.writes.get(stack)?.idle.promise ?? Promise.resolve();
+  }
+
+  /**
+   * Whether writes of its files are all that holds `stack`: no job, and no quick action
+   * other than theirs (each write also counts as one, see {@link holdFiles}).
+   */
+  heldOnlyByWrites(stack: string): boolean {
+    const writes = this.writes.get(stack);
+    return !!writes && this.quick.get(stack) === writes.count && !this.activeFor(stack);
   }
 
   /** Whether a quick action (see {@link hold}) holds `stack` now. */

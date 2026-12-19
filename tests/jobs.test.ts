@@ -165,3 +165,119 @@ describe("JobManager", () => {
     release();
   });
 });
+
+describe("holdFiles: a write of a stack's files outside any job", () => {
+  test("is refused, with the job, while a job holds the stack", async () => {
+    const manager = new JobManager();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const job = manager.start({ kind: "redeploy", title: "Redeploy w", stack: "w" }, () => gate);
+    if (!job.ok) throw new Error("not started");
+    const held = manager.holdFiles("w");
+    expect(held.ok).toBe(false);
+    if (!held.ok) expect(held.busyWith.id).toBe(job.job.id);
+    release();
+    await settled(manager, job.job.id);
+    const after = manager.holdFiles("w");
+    expect(after.ok).toBe(true);
+    if (after.ok) after.release();
+  });
+
+  test("holds a job started for the stack meanwhile until every write has ended", async () => {
+    const manager = new JobManager();
+    const first = manager.holdFiles("x");
+    const second = manager.holdFiles("x");
+    if (!first.ok || !second.ok) throw new Error("not held");
+    let ran = false;
+    const job = manager.start({ kind: "redeploy", title: "Redeploy x", stack: "x" }, async () => { ran = true; });
+    // Started at once (the route answers 202) and holding the stack, so no new write begins...
+    expect(job.ok).toBe(true);
+    if (!job.ok) return;
+    expect(manager.holdFiles("x").ok).toBe(false);
+    // ...but its body waits for the writes already under way.
+    await Bun.sleep(20);
+    expect(ran).toBe(false);
+    first.release();
+    first.release();   // twice is once
+    await Bun.sleep(20);
+    expect(ran).toBe(false);
+    second.release();
+    expect((await settled(manager, job.job.id)).status).toBe("done");
+    expect(ran).toBe(true);
+  });
+
+  test("a job cancelled while it waits for a write never runs its body", async () => {
+    const manager = new JobManager();
+    const held = manager.holdFiles("q");
+    if (!held.ok) throw new Error("not held");
+    let ran = false;
+    const job = manager.start({ kind: "redeploy", title: "Redeploy q", stack: "q" }, async () => { ran = true; });
+    if (!job.ok) throw new Error("not started");
+    await Bun.sleep(5);
+    expect(manager.cancel(job.job.id)).toBe(true);
+    held.release();
+    const done = await settled(manager, job.job.id);
+    expect(done.status).toBe("cancelled");
+    expect(ran).toBe(false);
+  });
+
+  test("a job waiting for a write refuses a quick action that would not wait for its kind", async () => {
+    const manager = new JobManager();
+    const held = manager.holdFiles("r");
+    if (!held.ok) throw new Error("not held");
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    let started = false;
+    const job = manager.start({ kind: "migrate", title: "Migrate r", stack: "r" }, async () => { started = true; await gate; });
+    if (!job.ok) throw new Error("not started");
+    // A delete waits only for backups; this migration has yet to run, and would rebuild
+    // the stack the delete removed.
+    const waitFor = new Set(["backup"] as const);
+    const refused = manager.hold("r", waitFor);
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.busyWith.id).toBe(job.job.id);
+    // Once its body runs, a job of that kind no longer stops the action, as before.
+    held.release();
+    while (!started) await Bun.sleep(2);
+    const allowed = manager.hold("r", waitFor);
+    expect(allowed.ok).toBe(true);
+    if (allowed.ok) allowed.release();
+    release();
+    await settled(manager, job.job.id);
+  });
+
+  test("a job claiming the stack as it goes waits for the write, and other stacks are not held", async () => {
+    const manager = new JobManager();
+    const held = manager.holdFiles("y");
+    if (!held.ok) throw new Error("not held");
+    const ran: string[] = [];
+    const claimed: boolean[] = [];
+    const bulk = manager.start({ kind: "backup", title: "Back up y, z" }, async ctx => {
+      claimed.push(await ctx.withStack("y", async () => { ran.push("y"); }));
+      claimed.push(await ctx.withStack("z", async () => { ran.push("z"); }));
+    });
+    if (!bulk.ok) throw new Error("not started");
+    await Bun.sleep(20);
+    expect(ran).toEqual([]);
+    held.release();
+    await settled(manager, bulk.job.id);
+    expect(claimed).toEqual([true, true]);
+    expect(ran).toEqual(["y", "z"]);
+  });
+
+  test("withStack still skips a stack a quick action other than a write holds", async () => {
+    const manager = new JobManager();
+    const write = manager.holdFiles("v");
+    const action = manager.hold("v", "all");
+    if (!write.ok || !action.ok) throw new Error("not held");
+    const claimed: boolean[] = [];
+    const bulk = manager.start({ kind: "backup", title: "Back up v" }, async ctx => {
+      claimed.push(await ctx.withStack("v", async () => {}));
+    });
+    if (!bulk.ok) throw new Error("not started");
+    await settled(manager, bulk.job.id);
+    expect(claimed).toEqual([false]);
+    write.release();
+    action.release();
+  });
+});
