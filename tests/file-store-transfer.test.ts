@@ -344,3 +344,24 @@ test("a folder size that cannot be worked out says so, keeping the earlier one",
   // The earlier size is kept: the dialog marks it as from an earlier try.
   expect(useFileStore.getState().folderSizes["/sized"]).toBe("1.0 MB");
 });
+
+test("a copy or move does not start while another is running, and leaves its progress alone", async () => {
+  const { useFileStore } = await load();
+  const { useToastStore } = await import("../src/public/app/stores/toastStore");
+  const { TRANSFER_BUSY } = await import("../src/public/app/stores/fileStore");
+  useFileStore.setState({ opProgress: { title: "Moving 3 item(s)…", logs: ["one"], done: false, error: "" } });
+  const before = posted.length;
+  try {
+    expect(await useFileStore.getState().transfer("copy", ["/src/a"], "/dst")).toBe(false);
+    expect(posted.length).toBe(before);
+    expect(useFileStore.getState().opProgress).toEqual({ title: "Moving 3 item(s)…", logs: ["one"], done: false, error: "" });
+    expect(useToastStore.getState().toasts.some(t => t.message === TRANSFER_BUSY)).toBe(true);
+    // Once that one is done, the next starts.
+    useFileStore.setState({ opProgress: { title: "Moving 3 item(s)…", logs: ["one"], done: true, error: "" } });
+    answer = [{ ok: true }, { end: true }];
+    expect(await useFileStore.getState().transfer("copy", ["/src/a"], "/dst")).toBe(true);
+    expect(posted.at(-1)?.route).toBe("/api/files/copy");
+  } finally {
+    useFileStore.setState({ opProgress: null });
+  }
+});
