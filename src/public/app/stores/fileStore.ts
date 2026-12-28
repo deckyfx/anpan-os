@@ -1233,6 +1233,8 @@ export const useFileStore = create<FileState>((set, get) => ({
     type SSEEvent = { data: { log?: string; ok?: boolean; error?: string; progress?: number } };
     const patch = (p: Partial<NonNullable<FileState["opProgress"]>>) =>
       set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, ...p } : null }));
+    /** Whether the stream said how it ended. Kept here: once settled, the dialog can be another operation's. */
+    let settled = false;
 
     try {
       const endpoint = (api.api.files as unknown as {
@@ -1251,8 +1253,14 @@ export const useFileStore = create<FileState>((set, get) => ({
         if (!m) continue;
         if (m.progress !== undefined) patch({ percent: m.progress });
         else if (m.log !== undefined) set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
-        else if (m.ok)                { await refreshAfterChange([path, parentPath(path)]); patch({ done: true, percent: 100 }); }
-        else if (m.error)             patch({ done: true, error: m.error, percent: undefined });
+        else if (m.ok)                { settled = true; await refreshAfterChange([path, parentPath(path)]); patch({ done: true, percent: 100 }); }
+        else if (m.error)             { settled = true; patch({ done: true, error: m.error, percent: undefined }); }
+      }
+      // Closed without saying how it ended (a dropped connection): the dialog is settled, so it
+      // can be dismissed and the next operation can start, and the folder is read again.
+      if (!settled) {
+        void refreshAfterChange([path, parentPath(path)]);
+        patch({ done: true, error: CONVERSION_UNSETTLED, percent: undefined });
       }
     } catch (err) {
       patch({ done: true, error: err instanceof Error ? err.message : String(err), percent: undefined });
@@ -1275,6 +1283,8 @@ export const useFileStore = create<FileState>((set, get) => ({
     type SSEEvent = { data: { log?: string; ok?: boolean; error?: string; progress?: number; conflict?: boolean } };
     const patch = (p: Partial<NonNullable<FileState["opProgress"]>>) =>
       set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, ...p } : null }));
+    /** Whether the stream said how it ended. Kept here: once settled, the dialog can be another operation's. */
+    let settled = false;
 
     try {
       const endpoint = (api.api.files as unknown as {
@@ -1296,8 +1306,9 @@ export const useFileStore = create<FileState>((set, get) => ({
         if (!m) continue;
         if (m.progress !== undefined)   patch({ percent: m.progress });
         else if (m.log !== undefined)   set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
-        else if (m.ok)                  { await refreshAfterChange([parentPath(path)]); patch({ done: true, percent: 100 }); }
+        else if (m.ok)                  { settled = true; await refreshAfterChange([parentPath(path)]); patch({ done: true, percent: 100 }); }
         else if (m.error) {
+          settled = true;
           patch({
             done:  true,
             error: m.error,
@@ -1307,6 +1318,11 @@ export const useFileStore = create<FileState>((set, get) => ({
             onReplace: m.conflict ? () => { void get().convertFlac(path, true); } : undefined,
           });
         }
+      }
+      // Closed without saying how it ended: settled the same way as the folder conversion.
+      if (!settled) {
+        void refreshAfterChange([parentPath(path)]);
+        patch({ done: true, error: CONVERSION_UNSETTLED, percent: undefined });
       }
     } catch (err) {
       patch({ done: true, error: err instanceof Error ? err.message : String(err) });
@@ -1606,6 +1622,9 @@ const PREFLIGHT_REFUSALS = new Set([400, 403, 404, 409]);
 
 /** What a wrap dismissed while its folder was being made reports: the folder is there, empty. */
 /** Why a copy or move did not start: another one is still running. */
+/** A conversion whose stream closed without an outcome: what it wrote is not known. */
+export const CONVERSION_UNSETTLED = "The conversion ended without saying whether it finished. The folder is being read again; check it before trying again.";
+
 export const OPERATION_BUSY = "Another copy, move or conversion is still running. Wait for it to finish, then try again.";
 
 /**

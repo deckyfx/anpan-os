@@ -20,6 +20,10 @@ let mkdirAnswer: { status: number; body: unknown } = { status: 200, body: { ok: 
 let listGate: { path: string; gate: Promise<void> } | null = null;
 /** When set, the copy/move answer is this body instead of `answer`. */
 let rawBody: ReadableStream<Uint8Array> | null = null;
+/** What POST /api/files/convert and /convert-folder stream. */
+let convertAnswer: object[] = [{ ok: true }];
+/** When set, the next conversion's stream stays open, after its events, until this settles. */
+let convertHold: Promise<void> | null = null;
 /** When set, the next copy/move answers with this status and no stream. */
 let transferStatus: number | null = null;
 
@@ -45,7 +49,19 @@ beforeAll(() => {
     }
     if (url.pathname === "/api/files/convert" || url.pathname === "/api/files/convert-folder") {
       posted.push({ route: url.pathname, body: await req.json() });
-      return new Response(`data: ${JSON.stringify({ ok: true })}\n\n`, { headers: { "content-type": "text/event-stream" } });
+      const text = convertAnswer.map(m => `data: ${JSON.stringify(m)}\n\n`).join("");
+      const hold = convertHold;
+      convertHold = null;
+      if (!hold) return new Response(text, { headers: { "content-type": "text/event-stream" } });
+      // Everything is sent, but the stream stays open until the hold is released.
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(new TextEncoder().encode(text));
+          await hold;
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
     }
     if (url.pathname === "/api/files/move" || url.pathname === "/api/files/copy") {
       posted.push({ route: url.pathname, body: await req.json() });
@@ -397,5 +413,56 @@ test("a conversion and a copy or move share the one progress dialog: neither sta
     expect(posted.at(-1)?.route).toBe("/api/files/convert");
   } finally {
     useFileStore.setState({ opProgress: null });
+  }
+});
+
+test("a conversion whose stream closes without an outcome is settled, so the next operation can start", async () => {
+  const { useFileStore } = await load();
+  const { CONVERSION_UNSETTLED } = await import("../src/public/app/stores/fileStore");
+  try {
+    for (const convert of [
+      () => useFileStore.getState().convertFlac("/music/song.flac"),
+      () => useFileStore.getState().convertFlacFolder("/music"),
+    ]) {
+      useFileStore.setState({ opProgress: null });
+      convertAnswer = [{ progress: 40 }, { log: "song.flac" }];
+      await convert();
+      expect(useFileStore.getState().opProgress).toMatchObject({ done: true, error: CONVERSION_UNSETTLED });
+      // The dialog no longer blocks: a copy starts.
+      answer = [{ ok: true }, { end: true }];
+      expect(await useFileStore.getState().transfer("copy", ["/src/a"], "/dst")).toBe(true);
+    }
+  } finally {
+    convertAnswer = [{ ok: true }];
+    useFileStore.setState({ opProgress: null });
+  }
+});
+
+test("a conversion's stream closing late leaves the dialog alone once another operation has it", async () => {
+  const { useFileStore } = await load();
+  const copying = { title: "Copying 1 item(s)…", logs: [], done: false, error: "" };
+  for (const [convert, event] of [
+    [() => useFileStore.getState().convertFlac("/music/song.flac"), { ok: true }],
+    [() => useFileStore.getState().convertFlacFolder("/music"), { error: "ffmpeg failed" }],
+  ] as const) {
+    let release!: () => void;
+    convertHold = new Promise<void>(r => { release = r; });
+    convertAnswer = [event];
+    useFileStore.setState({ opProgress: null });
+    try {
+      const running = convert();
+      // The conversion has said how it ended; its stream is still open.
+      for (let i = 0; i < 100 && !useFileStore.getState().opProgress?.done; i++) await Bun.sleep(1);
+      expect(useFileStore.getState().opProgress?.done).toBe(true);
+      // A copy takes the dialog, then the conversion's stream closes.
+      useFileStore.setState({ opProgress: copying });
+      release();
+      await running;
+      expect(useFileStore.getState().opProgress).toEqual(copying);
+    } finally {
+      release();
+      convertAnswer = [{ ok: true }];
+      useFileStore.setState({ opProgress: null });
+    }
   }
 });
