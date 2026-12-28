@@ -1033,10 +1033,10 @@ export const useFileStore = create<FileState>((set, get) => ({
     void refreshAfterChange([folder]);
     // Dismissed while the folder was being made: nothing is moved into it.
     if (isCancelled?.()) return wrapCancelledMessage(name);
-    // Another copy or move started meanwhile (a paste from the listing): the progress dialog is
-    // one for both, so this one does not start under it. The folder stays, empty.
+    // Another operation started meanwhile (a paste from the listing, a conversion): the progress
+    // dialog is one for all, so this one does not start under it. The folder stays, empty.
     const running = get().opProgress;
-    if (running && !running.done) return `"${name}" was made, but another copy or move is running, so nothing was moved into it. Move the entries once it has finished.`;
+    if (running && !running.done) return `"${name}" was made, but another copy, move or conversion is running, so nothing was moved into it. Move the entries once it has finished.`;
     void get().transfer("move", paths, target);
     return null;
   },
@@ -1129,6 +1129,10 @@ export const useFileStore = create<FileState>((set, get) => ({
 
   transfer: async (op, paths, destination) => {
     if (paths.length === 0) return false;
+    // One operation at a time: there is one progress dialog, and a second stream would write
+    // its logs into the first's, mark it done, or let it be dismissed while still running.
+    // Checked and taken in one step, before any await, so two starts cannot both pass.
+    if (progressBusy(get().opProgress)) return false;
     const title = op === "copy" ? `Copying ${paths.length} item(s)…` : `Moving ${paths.length} item(s)…`;
     set({ opProgress: { title, logs: [], done: false, error: "" } });
 
@@ -1184,14 +1188,14 @@ export const useFileStore = create<FileState>((set, get) => ({
 
     /**
      * End the operation with what the stream said (see transferOutcome). A success re-reads the
-     * folders before the dialog says Done; anything else says so at once, the folders being
-     * forgotten and re-read meanwhile, so the dialog never waits on that listing.
+     * folders before the dialog says Done, waiting no longer than the refresh wait; anything else
+     * says so at once, the folders being forgotten and re-read meanwhile.
      */
     async function conclude(broken: boolean, reason?: string): Promise<boolean> {
       const outcome = transferOutcome(op, heard, broken, reason);
       if (outcome.ok) {
         if (op === "move") dropFromCutClipboard(paths);
-        await refresh().catch(() => {});
+        await withinRefreshWait(refresh());
         finish();
         return true;
       }
@@ -1222,11 +1226,15 @@ export const useFileStore = create<FileState>((set, get) => ({
   /** Convert every FLAC in a folder, streaming per-file progress into the shared dialog. */
   convertFlacFolder: async (path) => {
     const name = path.split("/").pop() || path;
+    // The progress dialog is shared with copies and moves: one operation at a time.
+    if (progressBusy(get().opProgress)) return;
     set({ opProgress: { title: `Converting FLACs in ${name}…`, logs: [], done: false, error: "", percent: 0 } });
 
     type SSEEvent = { data: { log?: string; ok?: boolean; error?: string; progress?: number } };
     const patch = (p: Partial<NonNullable<FileState["opProgress"]>>) =>
       set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, ...p } : null }));
+    /** Whether the stream said how it ended. Kept here: once settled, the dialog can be another operation's. */
+    let settled = false;
 
     try {
       const endpoint = (api.api.files as unknown as {
@@ -1242,14 +1250,23 @@ export const useFileStore = create<FileState>((set, get) => ({
 
       for await (const event of data as AsyncIterable<SSEEvent>) {
         const m = event.data;
+        // Settled: the dialog may be another operation's now, so nothing more is written to it.
+        if (settled) continue;
         if (!m) continue;
         if (m.progress !== undefined) patch({ percent: m.progress });
         else if (m.log !== undefined) set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
-        else if (m.ok)                { await refreshAfterChange([path, parentPath(path)]); patch({ done: true, percent: 100 }); }
-        else if (m.error)             patch({ done: true, error: m.error, percent: undefined });
+        else if (m.ok)                { await withinRefreshWait(refreshAfterChange([path, parentPath(path)])); patch({ done: true, percent: 100 }); settled = true; }
+        else if (m.error)             { settled = true; patch({ done: true, error: m.error, percent: undefined }); }
+      }
+      // Closed without saying how it ended (a dropped connection): the dialog is settled, so it
+      // can be dismissed and the next operation can start, and the folder is read again.
+      if (!settled) {
+        void refreshAfterChange([path, parentPath(path)]);
+        patch({ done: true, error: CONVERSION_UNSETTLED, percent: undefined });
       }
     } catch (err) {
-      patch({ done: true, error: err instanceof Error ? err.message : String(err), percent: undefined });
+      // Settled before the stream failed: the dialog may be another operation's now.
+      if (!settled) patch({ done: true, error: err instanceof Error ? err.message : String(err), percent: undefined });
     }
   },
 
@@ -1261,11 +1278,16 @@ export const useFileStore = create<FileState>((set, get) => ({
    */
   convertFlac: async (path, overwrite) => {
     const name = path.split("/").pop() ?? path;
+    // The progress dialog is shared with copies and moves: one operation at a time. A Replace
+    // from the dialog comes after this conversion is done, so it passes.
+    if (progressBusy(get().opProgress)) return;
     set({ opProgress: { title: `Converting ${name} → MP3…`, logs: [], done: false, error: "", percent: 0 } });
 
     type SSEEvent = { data: { log?: string; ok?: boolean; error?: string; progress?: number; conflict?: boolean } };
     const patch = (p: Partial<NonNullable<FileState["opProgress"]>>) =>
       set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, ...p } : null }));
+    /** Whether the stream said how it ended. Kept here: once settled, the dialog can be another operation's. */
+    let settled = false;
 
     try {
       const endpoint = (api.api.files as unknown as {
@@ -1284,11 +1306,14 @@ export const useFileStore = create<FileState>((set, get) => ({
 
       for await (const event of data as AsyncIterable<SSEEvent>) {
         const m = event.data;
+        // Settled: the dialog may be another operation's now, so nothing more is written to it.
+        if (settled) continue;
         if (!m) continue;
         if (m.progress !== undefined)   patch({ percent: m.progress });
         else if (m.log !== undefined)   set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
-        else if (m.ok)                  { await refreshAfterChange([parentPath(path)]); patch({ done: true, percent: 100 }); }
+        else if (m.ok)                  { await withinRefreshWait(refreshAfterChange([parentPath(path)])); patch({ done: true, percent: 100 }); settled = true; }
         else if (m.error) {
+          settled = true;
           patch({
             done:  true,
             error: m.error,
@@ -1299,8 +1324,14 @@ export const useFileStore = create<FileState>((set, get) => ({
           });
         }
       }
+      // Closed without saying how it ended: settled the same way as the folder conversion.
+      if (!settled) {
+        void refreshAfterChange([parentPath(path)]);
+        patch({ done: true, error: CONVERSION_UNSETTLED, percent: undefined });
+      }
     } catch (err) {
-      patch({ done: true, error: err instanceof Error ? err.message : String(err) });
+      // Settled before the stream failed: the dialog may be another operation's now.
+      if (!settled) patch({ done: true, error: err instanceof Error ? err.message : String(err) });
     }
   },
 
@@ -1596,6 +1627,22 @@ export function transferOutcome(op: "copy" | "move", heard: TransferHeard, broke
 const PREFLIGHT_REFUSALS = new Set([400, 403, 404, 409]);
 
 /** What a wrap dismissed while its folder was being made reports: the folder is there, empty. */
+/** Why a copy or move did not start: another one is still running. */
+/** A conversion whose stream closed without an outcome: what it wrote is not known. */
+export const CONVERSION_UNSETTLED = "The conversion ended without saying whether it finished. The folder is being read again; check it before trying again.";
+
+export const OPERATION_BUSY = "Another copy, move or conversion is still running. Wait for it to finish, then try again.";
+
+/**
+ * Whether the one progress dialog still belongs to an unfinished operation; when it does, says
+ * so in a toast. Callers check this and take the dialog in the same synchronous step.
+ */
+function progressBusy(running: FileState["opProgress"]): boolean {
+  if (!running || running.done) return false;
+  useToastStore.getState().push(OPERATION_BUSY, "error");
+  return true;
+}
+
 export function wrapCancelledMessage(name: string): string {
   return `"${name}" was made; nothing was moved into it.`;
 }
@@ -1638,6 +1685,27 @@ async function refreshAfterChange(folders: string[], movedFolders: string[] = []
   for (const folder of folders) listingCache.invalidate(folder);
   const { currentPath, loadDirContent } = useFileStore.getState();
   if (folders.some(f => normalizePath(f) === currentPath)) await loadDirContent(currentPath);
+}
+
+/**
+ * How long a finished copy, move or conversion waits for its folders to be read again before
+ * the dialog says Done. An object so tests can shorten it.
+ */
+export const refreshWait = { ms: 5000 };
+
+/**
+ * Wait for a re-read after an operation succeeded, but no longer than `refreshWait`: the dialog
+ * is the one slot for operations, and a read that never answers must not hold it. The read
+ * carries on and shows when it comes. Never rejects.
+ */
+async function withinRefreshWait(read: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<void>(resolve => { timer = setTimeout(resolve, refreshWait.ms); });
+  try {
+    await Promise.race([read.catch(() => {}), waited]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Ask the browser to confirm before a reload or close drops saves not yet answered. */
