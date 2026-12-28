@@ -24,6 +24,10 @@ let rawBody: ReadableStream<Uint8Array> | null = null;
 let convertAnswer: object[] = [{ ok: true }];
 /** When set, the next conversion's stream stays open, after its events, until this settles. */
 let convertHold: Promise<void> | null = null;
+/** When set, a held conversion stream fails instead of closing once released. */
+let convertFailLate = false;
+/** Events a held conversion stream sends once released, before it closes or fails. */
+let convertLate: object[] = [];
 /** When set, the next copy/move answers with this status and no stream. */
 let transferStatus: number | null = null;
 
@@ -58,7 +62,9 @@ beforeAll(() => {
         async start(controller) {
           controller.enqueue(new TextEncoder().encode(text));
           await hold;
-          controller.close();
+          if (convertLate.length) controller.enqueue(new TextEncoder().encode(convertLate.map(m => `data: ${JSON.stringify(m)}\n\n`).join("")));
+          if (convertFailLate) controller.error(new Error("connection reset"));
+          else controller.close();
         },
       });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
@@ -461,6 +467,38 @@ test("a conversion's stream closing late leaves the dialog alone once another op
       expect(useFileStore.getState().opProgress).toEqual(copying);
     } finally {
       release();
+      convertAnswer = [{ ok: true }];
+      useFileStore.setState({ opProgress: null });
+    }
+  }
+});
+
+test("a conversion's stream failing late, or sending more, leaves the dialog alone once another operation has it", async () => {
+  const { useFileStore } = await load();
+  const copying = { title: "Copying 1 item(s)…", logs: [], done: false, error: "" };
+  for (const late of ["fails", "sends more"] as const) for (const convert of [
+    () => useFileStore.getState().convertFlac("/music/song.flac"),
+    () => useFileStore.getState().convertFlacFolder("/music"),
+  ]) {
+    let release!: () => void;
+    convertHold = new Promise<void>(r => { release = r; });
+    convertFailLate = late === "fails";
+    // The outcome, then more that comes after the copy has taken the dialog.
+    convertAnswer = [{ ok: true }];
+    convertLate = late === "sends more" ? [{ log: "late" }, { error: "late failure" }] : [];
+    useFileStore.setState({ opProgress: null });
+    try {
+      const running = convert();
+      for (let i = 0; i < 100 && !useFileStore.getState().opProgress?.done; i++) await Bun.sleep(1);
+      expect(useFileStore.getState().opProgress?.done).toBe(true);
+      useFileStore.setState({ opProgress: copying });
+      release();
+      await running;
+      expect(useFileStore.getState().opProgress).toEqual(copying);
+    } finally {
+      release();
+      convertFailLate = false;
+      convertLate = [];
       convertAnswer = [{ ok: true }];
       useFileStore.setState({ opProgress: null });
     }

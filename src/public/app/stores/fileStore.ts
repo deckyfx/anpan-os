@@ -1250,10 +1250,12 @@ export const useFileStore = create<FileState>((set, get) => ({
 
       for await (const event of data as AsyncIterable<SSEEvent>) {
         const m = event.data;
+        // Settled: the dialog may be another operation's now, so nothing more is written to it.
+        if (settled) continue;
         if (!m) continue;
         if (m.progress !== undefined) patch({ percent: m.progress });
         else if (m.log !== undefined) set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
-        else if (m.ok)                { settled = true; await refreshAfterChange([path, parentPath(path)]); patch({ done: true, percent: 100 }); }
+        else if (m.ok)                { await refreshAfterChange([path, parentPath(path)]); patch({ done: true, percent: 100 }); settled = true; }
         else if (m.error)             { settled = true; patch({ done: true, error: m.error, percent: undefined }); }
       }
       // Closed without saying how it ended (a dropped connection): the dialog is settled, so it
@@ -1263,7 +1265,8 @@ export const useFileStore = create<FileState>((set, get) => ({
         patch({ done: true, error: CONVERSION_UNSETTLED, percent: undefined });
       }
     } catch (err) {
-      patch({ done: true, error: err instanceof Error ? err.message : String(err), percent: undefined });
+      // Settled before the stream failed: the dialog may be another operation's now.
+      if (!settled) patch({ done: true, error: err instanceof Error ? err.message : String(err), percent: undefined });
     }
   },
 
@@ -1303,10 +1306,12 @@ export const useFileStore = create<FileState>((set, get) => ({
 
       for await (const event of data as AsyncIterable<SSEEvent>) {
         const m = event.data;
+        // Settled: the dialog may be another operation's now, so nothing more is written to it.
+        if (settled) continue;
         if (!m) continue;
         if (m.progress !== undefined)   patch({ percent: m.progress });
         else if (m.log !== undefined)   set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
-        else if (m.ok)                  { settled = true; await refreshAfterChange([parentPath(path)]); patch({ done: true, percent: 100 }); }
+        else if (m.ok)                  { await refreshAfterChange([parentPath(path)]); patch({ done: true, percent: 100 }); settled = true; }
         else if (m.error) {
           settled = true;
           patch({
@@ -1325,7 +1330,8 @@ export const useFileStore = create<FileState>((set, get) => ({
         patch({ done: true, error: CONVERSION_UNSETTLED, percent: undefined });
       }
     } catch (err) {
-      patch({ done: true, error: err instanceof Error ? err.message : String(err) });
+      // Settled before the stream failed: the dialog may be another operation's now.
+      if (!settled) patch({ done: true, error: err instanceof Error ? err.message : String(err) });
     }
   },
 
