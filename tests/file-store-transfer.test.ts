@@ -504,3 +504,34 @@ test("a conversion's stream failing late, or sending more, leaves the dialog alo
     }
   }
 });
+
+test("a finished copy or conversion does not hold the dialog on a folder read that never answers", async () => {
+  const { useFileStore } = await load();
+  const { refreshWait } = await import("../src/public/app/stores/fileStore");
+  contents.set("/music", [entry("/music", "song.flac")]);
+  await useFileStore.getState().navigateTo("/music");
+  const saved = refreshWait.ms;
+  refreshWait.ms = 20;
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  try {
+    for (const run of [
+      () => useFileStore.getState().convertFlac("/music/song.flac"),
+      () => useFileStore.getState().convertFlacFolder("/music"),
+      () => useFileStore.getState().transfer("copy", ["/src/a"], "/music"),
+    ]) {
+      useFileStore.setState({ opProgress: null });
+      // The re-read of the folder on screen does not answer.
+      listGate = { path: "/music", gate };
+      convertAnswer = [{ ok: true }];
+      answer = [{ ok: true }, { end: true }];
+      await run();
+      expect(useFileStore.getState().opProgress).toMatchObject({ done: true, error: "" });
+    }
+  } finally {
+    release();
+    listGate = null;
+    refreshWait.ms = saved;
+    useFileStore.setState({ opProgress: null });
+  }
+});

@@ -1188,14 +1188,14 @@ export const useFileStore = create<FileState>((set, get) => ({
 
     /**
      * End the operation with what the stream said (see transferOutcome). A success re-reads the
-     * folders before the dialog says Done; anything else says so at once, the folders being
-     * forgotten and re-read meanwhile, so the dialog never waits on that listing.
+     * folders before the dialog says Done, waiting no longer than the refresh wait; anything else
+     * says so at once, the folders being forgotten and re-read meanwhile.
      */
     async function conclude(broken: boolean, reason?: string): Promise<boolean> {
       const outcome = transferOutcome(op, heard, broken, reason);
       if (outcome.ok) {
         if (op === "move") dropFromCutClipboard(paths);
-        await refresh().catch(() => {});
+        await withinRefreshWait(refresh());
         finish();
         return true;
       }
@@ -1255,7 +1255,7 @@ export const useFileStore = create<FileState>((set, get) => ({
         if (!m) continue;
         if (m.progress !== undefined) patch({ percent: m.progress });
         else if (m.log !== undefined) set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
-        else if (m.ok)                { await refreshAfterChange([path, parentPath(path)]); patch({ done: true, percent: 100 }); settled = true; }
+        else if (m.ok)                { await withinRefreshWait(refreshAfterChange([path, parentPath(path)])); patch({ done: true, percent: 100 }); settled = true; }
         else if (m.error)             { settled = true; patch({ done: true, error: m.error, percent: undefined }); }
       }
       // Closed without saying how it ended (a dropped connection): the dialog is settled, so it
@@ -1311,7 +1311,7 @@ export const useFileStore = create<FileState>((set, get) => ({
         if (!m) continue;
         if (m.progress !== undefined)   patch({ percent: m.progress });
         else if (m.log !== undefined)   set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
-        else if (m.ok)                  { await refreshAfterChange([parentPath(path)]); patch({ done: true, percent: 100 }); settled = true; }
+        else if (m.ok)                  { await withinRefreshWait(refreshAfterChange([parentPath(path)])); patch({ done: true, percent: 100 }); settled = true; }
         else if (m.error) {
           settled = true;
           patch({
@@ -1685,6 +1685,27 @@ async function refreshAfterChange(folders: string[], movedFolders: string[] = []
   for (const folder of folders) listingCache.invalidate(folder);
   const { currentPath, loadDirContent } = useFileStore.getState();
   if (folders.some(f => normalizePath(f) === currentPath)) await loadDirContent(currentPath);
+}
+
+/**
+ * How long a finished copy, move or conversion waits for its folders to be read again before
+ * the dialog says Done. An object so tests can shorten it.
+ */
+export const refreshWait = { ms: 5000 };
+
+/**
+ * Wait for a re-read after an operation succeeded, but no longer than `refreshWait`: the dialog
+ * is the one slot for operations, and a read that never answers must not hold it. The read
+ * carries on and shows when it comes. Never rejects.
+ */
+async function withinRefreshWait(read: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<void>(resolve => { timer = setTimeout(resolve, refreshWait.ms); });
+  try {
+    await Promise.race([read.catch(() => {}), waited]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Ask the browser to confirm before a reload or close drops saves not yet answered. */
