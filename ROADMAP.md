@@ -1,5 +1,34 @@
 # Roadmap
 
+## v0.19.0 — 2026-12-28
+
+Files works like a desktop file manager: click to select, rename in a dialog or many at once, copy and move through a folder browser, a shorter context menu, and folders that open at once.
+
+### New features
+- **Click selects, double-click opens.** A click on a file or folder selects it; double-click or Enter opens it. Ctrl/Cmd+click adds or removes one, Shift+click selects a range, and a click on empty space clears the selection. On a phone a tap still opens, and the row checkboxes, now bigger and always visible, select
+- **Batch rename.** With several entries selected, Rename… opens a dialog that combines find & replace (text or regex), case, prefix and suffix, numbering and extension, with a live preview that marks clashes and invalid names. Every name is checked before anything is renamed. If a rename fails while they run, the ones already done are put back where possible, and the dialog lists what happened to each
+- **Rename in a dialog.** Rename… (or F2) opens a dialog with the name before the extension selected. Problems show as you type, and a refused name keeps the dialog open
+- **Copy to… and Move to…** in the context menu open a folder browser that works like Files: back, forward and up, the breadcrumb address bar (Ctrl+L to type a path), a find field, Bookmarks and Drives, and New folder. The other folder pickers (Extract to…, ID3 artwork, a stack's volume paths) use it too
+- **Copy Path.** A submenu copies the full path, the name with its extension, or the name without it; one per line for a selection. Works over plain HTTP on a LAN address too
+- **Folders open at once.** The last 30 folders you opened are kept in the browser: going back to one shows it immediately and refreshes it in the background. The server also reads a folder's entries 32 at a time instead of one by one, and rows far down a big folder are only drawn when you scroll near them
+- **A shorter context menu.** Cut, Copy, Rename and Delete sit in a row of icons at the top; the rest is grouped into Organize, Copy Path, Archive, Music and Convert / Tags submenus (each only when something in it applies), followed by Share, Permissions and Info
+- **Paste where you mean it.** Right-click one folder and Paste is an icon that pastes into that folder. Anywhere else, "Paste N items Here" pastes into the folder you are in
+- **Wrap in new folder…** moves the selected entries into a new folder, with a name suggested from what they have in common
+- **Resizable batch rename preview.** Drag the line between the Current and New columns (or use the arrow keys, or double-click it to fit) and scroll sideways to read long names in full
+- **Recalculate a folder's size** in Info. A size that cannot be worked out says so, and an earlier size stays on screen marked as the earlier result
+
+### Bug fixes
+- **A right-click on an unselected file selects just that file,** instead of adding it to whatever was already selected. A right-click on a selected file keeps the selection, so menu actions still apply to all of them
+- **Rename never overwrites.** Renaming onto a name that is already taken used to replace that file or empty folder silently; it is now refused
+- **Copying a folder into itself is refused,** like moving it, and copy and move check that the destination is still a folder when they run
+- **A copy or move that hits a missing file carries on with the rest,** and shows every problem at the end. A lost connection says the result is unknown and refreshes the folders, instead of leaving the progress dialog waiting
+- **A rename whose answer is lost refreshes the folder** and says the outcome is unknown, instead of keeping the old name on screen
+- **One copy, move or FLAC conversion at a time.** Starting one while another is still running is refused with a message, instead of mixing both into the same progress dialog. A cut stays on the clipboard so Paste can be tried again
+- **A conversion whose connection drops no longer leaves the progress dialog stuck.** It says the result is unknown and reads the folder again
+- **The progress dialog no longer waits forever on a folder refresh.** After a copy, move or conversion succeeds it waits at most 5 seconds for the new listing, then says Done
+
+---
+
 ## v0.18.0 — 2026-12-23
 
 A music player, themes, a login screen and wallpaper of your own, a reworked Files page, and file work done as the folder's owner instead of root.
