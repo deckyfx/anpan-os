@@ -43,6 +43,10 @@ beforeAll(() => {
       posted.push({ route: url.pathname, body: await req.json() });
       return Response.json(mkdirAnswer.body, { status: mkdirAnswer.status });
     }
+    if (url.pathname === "/api/files/convert" || url.pathname === "/api/files/convert-folder") {
+      posted.push({ route: url.pathname, body: await req.json() });
+      return new Response(`data: ${JSON.stringify({ ok: true })}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    }
     if (url.pathname === "/api/files/move" || url.pathname === "/api/files/copy") {
       posted.push({ route: url.pathname, body: await req.json() });
       if (transferStatus !== null) { const status = transferStatus; transferStatus = null; return Response.json({}, { status }); }
@@ -319,7 +323,7 @@ test("Wrap in new folder does not start its move under another copy or move that
   const before = posted.length;
   try {
     const result = await useFileStore.getState().wrapInFolder([entry("/wr", "a.jpg")], "Later");
-    expect(result).toContain("another copy or move is running");
+    expect(result).toContain("another copy, move or conversion is running");
     await Bun.sleep(30);
     expect(posted.slice(before).map(p => p.route)).toEqual(["/api/files/mkdir"]);
     // The running one's progress is left as it was.
@@ -348,19 +352,49 @@ test("a folder size that cannot be worked out says so, keeping the earlier one",
 test("a copy or move does not start while another is running, and leaves its progress alone", async () => {
   const { useFileStore } = await load();
   const { useToastStore } = await import("../src/public/app/stores/toastStore");
-  const { TRANSFER_BUSY } = await import("../src/public/app/stores/fileStore");
+  const { OPERATION_BUSY } = await import("../src/public/app/stores/fileStore");
   useFileStore.setState({ opProgress: { title: "Moving 3 item(s)…", logs: ["one"], done: false, error: "" } });
   const before = posted.length;
   try {
     expect(await useFileStore.getState().transfer("copy", ["/src/a"], "/dst")).toBe(false);
     expect(posted.length).toBe(before);
     expect(useFileStore.getState().opProgress).toEqual({ title: "Moving 3 item(s)…", logs: ["one"], done: false, error: "" });
-    expect(useToastStore.getState().toasts.some(t => t.message === TRANSFER_BUSY)).toBe(true);
+    expect(useToastStore.getState().toasts.some(t => t.message === OPERATION_BUSY)).toBe(true);
     // Once that one is done, the next starts.
     useFileStore.setState({ opProgress: { title: "Moving 3 item(s)…", logs: ["one"], done: true, error: "" } });
     answer = [{ ok: true }, { end: true }];
     expect(await useFileStore.getState().transfer("copy", ["/src/a"], "/dst")).toBe(true);
     expect(posted.at(-1)?.route).toBe("/api/files/copy");
+  } finally {
+    useFileStore.setState({ opProgress: null });
+  }
+});
+
+test("a conversion and a copy or move share the one progress dialog: neither starts under the other", async () => {
+  const { useFileStore } = await load();
+  const { useToastStore } = await import("../src/public/app/stores/toastStore");
+  const { OPERATION_BUSY } = await import("../src/public/app/stores/fileStore");
+  const moving = { title: "Moving 3 item(s)…", logs: ["one"], done: false, error: "" };
+  const converting = { title: "Converting song.flac → MP3…", logs: [], done: false, error: "", percent: 40 };
+  try {
+    // A conversion does not start under a running move.
+    useFileStore.setState({ opProgress: moving });
+    useToastStore.setState({ toasts: [] });
+    const before = posted.length;
+    await useFileStore.getState().convertFlac("/music/song.flac");
+    await useFileStore.getState().convertFlacFolder("/music");
+    expect(posted.length).toBe(before);
+    expect(useFileStore.getState().opProgress).toEqual(moving);
+    expect(useToastStore.getState().toasts.filter(t => t.message === OPERATION_BUSY).length).toBe(2);
+    // A copy does not start under a running conversion.
+    useFileStore.setState({ opProgress: converting });
+    expect(await useFileStore.getState().transfer("copy", ["/src/a"], "/dst")).toBe(false);
+    expect(posted.length).toBe(before);
+    expect(useFileStore.getState().opProgress).toEqual(converting);
+    // Once the dialog's operation is done, a conversion starts.
+    useFileStore.setState({ opProgress: { ...moving, done: true } });
+    await useFileStore.getState().convertFlac("/music/song.flac");
+    expect(posted.at(-1)?.route).toBe("/api/files/convert");
   } finally {
     useFileStore.setState({ opProgress: null });
   }

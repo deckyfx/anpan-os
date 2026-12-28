@@ -1033,10 +1033,10 @@ export const useFileStore = create<FileState>((set, get) => ({
     void refreshAfterChange([folder]);
     // Dismissed while the folder was being made: nothing is moved into it.
     if (isCancelled?.()) return wrapCancelledMessage(name);
-    // Another copy or move started meanwhile (a paste from the listing): the progress dialog is
-    // one for both, so this one does not start under it. The folder stays, empty.
+    // Another operation started meanwhile (a paste from the listing, a conversion): the progress
+    // dialog is one for all, so this one does not start under it. The folder stays, empty.
     const running = get().opProgress;
-    if (running && !running.done) return `"${name}" was made, but another copy or move is running, so nothing was moved into it. Move the entries once it has finished.`;
+    if (running && !running.done) return `"${name}" was made, but another copy, move or conversion is running, so nothing was moved into it. Move the entries once it has finished.`;
     void get().transfer("move", paths, target);
     return null;
   },
@@ -1129,14 +1129,10 @@ export const useFileStore = create<FileState>((set, get) => ({
 
   transfer: async (op, paths, destination) => {
     if (paths.length === 0) return false;
-    // One copy or move at a time: there is one progress dialog, and a second stream would write
+    // One operation at a time: there is one progress dialog, and a second stream would write
     // its logs into the first's, mark it done, or let it be dismissed while still running.
     // Checked and taken in one step, before any await, so two starts cannot both pass.
-    const running = get().opProgress;
-    if (running && !running.done) {
-      useToastStore.getState().push(TRANSFER_BUSY, "error");
-      return false;
-    }
+    if (progressBusy(get().opProgress)) return false;
     const title = op === "copy" ? `Copying ${paths.length} item(s)…` : `Moving ${paths.length} item(s)…`;
     set({ opProgress: { title, logs: [], done: false, error: "" } });
 
@@ -1230,6 +1226,8 @@ export const useFileStore = create<FileState>((set, get) => ({
   /** Convert every FLAC in a folder, streaming per-file progress into the shared dialog. */
   convertFlacFolder: async (path) => {
     const name = path.split("/").pop() || path;
+    // The progress dialog is shared with copies and moves: one operation at a time.
+    if (progressBusy(get().opProgress)) return;
     set({ opProgress: { title: `Converting FLACs in ${name}…`, logs: [], done: false, error: "", percent: 0 } });
 
     type SSEEvent = { data: { log?: string; ok?: boolean; error?: string; progress?: number } };
@@ -1269,6 +1267,9 @@ export const useFileStore = create<FileState>((set, get) => ({
    */
   convertFlac: async (path, overwrite) => {
     const name = path.split("/").pop() ?? path;
+    // The progress dialog is shared with copies and moves: one operation at a time. A Replace
+    // from the dialog comes after this conversion is done, so it passes.
+    if (progressBusy(get().opProgress)) return;
     set({ opProgress: { title: `Converting ${name} → MP3…`, logs: [], done: false, error: "", percent: 0 } });
 
     type SSEEvent = { data: { log?: string; ok?: boolean; error?: string; progress?: number; conflict?: boolean } };
@@ -1605,7 +1606,17 @@ const PREFLIGHT_REFUSALS = new Set([400, 403, 404, 409]);
 
 /** What a wrap dismissed while its folder was being made reports: the folder is there, empty. */
 /** Why a copy or move did not start: another one is still running. */
-export const TRANSFER_BUSY = "Another copy or move is still running. Wait for it to finish, then try again.";
+export const OPERATION_BUSY = "Another copy, move or conversion is still running. Wait for it to finish, then try again.";
+
+/**
+ * Whether the one progress dialog still belongs to an unfinished operation; when it does, says
+ * so in a toast. Callers check this and take the dialog in the same synchronous step.
+ */
+function progressBusy(running: FileState["opProgress"]): boolean {
+  if (!running || running.done) return false;
+  useToastStore.getState().push(OPERATION_BUSY, "error");
+  return true;
+}
 
 export function wrapCancelledMessage(name: string): string {
   return `"${name}" was made; nothing was moved into it.`;
