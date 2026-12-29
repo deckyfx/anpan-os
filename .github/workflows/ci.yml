@@ -11,10 +11,22 @@
 
 name: CI
 
+# The release builds are not run on every push. They need four runners, and the Apple Silicon
+# one (macos-latest) is often never handed a machine: the job sits queued for 15 minutes, is
+# cancelled with no step run, and the run reads as failed though nothing was wrong with the
+# change. The release workflow builds and smoke-tests every target anyway, before anything
+# is published. To run the builds here first (a change to build.ts, say), start this
+# workflow by hand from the Actions tab with "Run the release builds" ticked.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      builds:
+        description: Run the release builds (all four targets, with the smoke test)
+        type: boolean
+        default: true
 
 # Least privilege: this workflow only reads the tree. Without an explicit block the token
 # inherits whatever the repository default happens to be, which is broader than anything
@@ -36,7 +48,9 @@ jobs:
       # everywhere" call for different responses.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # The macOS tests run on Intel: the code branches on the OS, never on the CPU, and
+        # the Intel runners are handed a machine reliably where Apple Silicon ones often are not.
+        os: [ubuntu-latest, macos-15-intel]
 
     steps:
       - name: Checkout
@@ -75,19 +89,17 @@ jobs:
         run: bun test tests/
 
   # One runner per published target, the same as the release workflow, so a change that
-  # breaks a release build fails here first. Bun's AOT compiler builds only for the machine
-  # it runs on, so each target needs its own; the smoke test then starts the binary, which a
-  # cross-compiled build could not do.
+  # breaks a release build can be caught before a release. Bun's AOT compiler builds only for
+  # the machine it runs on, so each target needs its own; the smoke test then starts the
+  # binary, which a cross-compiled build could not do.
   #
-  # The builds start after the tests so that only one Apple Silicon (macos-latest) job asks
-  # for a runner at a time. With both queued together, one of the two kept being handed no
-  # machine and was cancelled after 15 minutes with no step run, on every branch, while the
-  # other passed. `!cancelled()` keeps the builds running when a test fails: a failing test
-  # and a broken build are different news, and both are worth reporting.
+  # Only when started by hand with the builds input ticked (see `on:` above). After the tests,
+  # so the build does not wait on a runner alongside them; `!cancelled()` keeps the builds
+  # running when a test fails: a failing test and a broken build are different news.
   build:
     name: Build ${{ matrix.target }}
     needs: test
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.builds }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
