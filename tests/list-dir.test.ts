@@ -2,7 +2,7 @@ import { test, expect, describe, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LIST_CONCURRENCY, listDir, mapBounded } from "../src/lib/list-dir";
+import { LIST_CONCURRENCY, clearOwnerNames, listDir, mapBounded, ownerName } from "../src/lib/list-dir";
 
 /**
  * The folder listing stats its entries several at a time. These check that doing so changes
@@ -38,6 +38,20 @@ describe("listDir", () => {
     expect(file.mode).toMatch(/^[0-7]{3}$/);
   });
 
+  test("each entry says when it was made and who owns it, by name", async () => {
+    const entries = await listDir(dir);
+    const file = entries.find(e => e.name === "file-7.TXT")!;
+    // The creation time where the disk keeps one, or null: never a made-up value.
+    if (file.created !== null) {
+      expect(file.created).toBeGreaterThan(0);
+      expect(file.created).toBeLessThanOrEqual(Date.now() + 1000);
+    }
+    expect(file.uid).toBe(process.getuid!());
+    // This process's own user has an account, so it has a name.
+    expect(typeof file.owner).toBe("string");
+    expect(file.owner!.length).toBeGreaterThan(0);
+  });
+
   test("a folder that cannot be read throws", async () => {
     await expect(listDir(join(dir, "nope"))).rejects.toThrow();
   });
@@ -58,5 +72,25 @@ describe("mapBounded", () => {
 
   test("an empty list answers at once", async () => {
     expect(await mapBounded([], 8, async () => 1)).toEqual([]);
+  });
+});
+
+describe("ownerName", () => {
+  test("a uid's name is looked up once and kept; a uid with no account is null, kept too", async () => {
+    clearOwnerNames();
+    const asked: number[] = [];
+    const lookup = async (uid: number) => { asked.push(uid); return uid === 4242 ? null : `user${uid}`; };
+    expect(await ownerName(1001, lookup)).toBe("user1001");
+    expect(await ownerName(1001, lookup)).toBe("user1001");
+    expect(await ownerName(4242, lookup)).toBeNull();
+    expect(await ownerName(4242, lookup)).toBeNull();
+    expect(asked).toEqual([1001, 4242]);
+    clearOwnerNames();
+  });
+
+  test("a lookup that fails is a missing name, not a failed listing", async () => {
+    clearOwnerNames();
+    expect(await ownerName(7, async () => { throw new Error("id is not installed"); })).toBeNull();
+    clearOwnerNames();
   });
 });

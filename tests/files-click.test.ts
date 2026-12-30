@@ -78,6 +78,36 @@ describe("the store's anchor", () => {
     expect([...s().selectedPaths].sort()).toEqual(["/d/a", "/d/b"]);
   });
 
+  test("Shift+click runs over the order on screen: the view's sort and groups, folded groups left out", async () => {
+    const { useFileStore } = await import("../src/public/app/stores/fileStore");
+    const { useViewOptionsStore } = await import("../src/public/app/stores/viewOptionsStore");
+    const { parseViewOptions } = await import("../src/public/app/pages/files/view-options");
+    const sized = (name: string, size: number) => ({ ...entry(name), size, modified: 1, ext: name.split(".")[1] ?? "" }) as FileEntry;
+    useFileStore.setState({
+      entries: [sized("a.mp4", 1), sized("b.txt", 4), sized("c.mp4", 3), sized("d.txt", 2)],
+      showHidden: false, filterQuery: "", selectedPaths: new Set(), selectionAnchor: null,
+    });
+    try {
+      // Largest first: b(4) c(3) d(2) a(1). From b to d covers c, not a.
+      useViewOptionsStore.setState({ options: { ...parseViewOptions(null), sort: "size", dir: "desc" }, collapsed: new Set() });
+      const s = useFileStore.getState;
+      s().selectOnly("/d/b.txt");
+      s().selectRange("/d/d.txt", false);
+      expect([...s().selectedPaths].sort()).toEqual(["/d/b.txt", "/d/c.mp4", "/d/d.txt"]);
+      // Grouped by kind: Videos (c, a) then Documents (b, d). Folded Videos is skipped over.
+      useViewOptionsStore.setState({ options: { ...parseViewOptions(null), sort: "size", dir: "desc", group: "kind" }, collapsed: new Set(["Videos"]) });
+      s().selectOnly("/d/b.txt");
+      s().selectRange("/d/d.txt", false);
+      expect([...s().selectedPaths].sort()).toEqual(["/d/b.txt", "/d/d.txt"]);
+      // Select-all takes only what is on screen.
+      s().clearSelection();
+      s().toggleSelectAll();
+      expect([...s().selectedPaths].sort()).toEqual(["/d/b.txt", "/d/d.txt"]);
+    } finally {
+      useViewOptionsStore.setState({ options: parseViewOptions(null), collapsed: new Set() });
+    }
+  });
+
   test("Ctrl+click moves the anchor; clearing the selection drops it", async () => {
     const { useFileStore } = await import("../src/public/app/stores/fileStore");
     // Its own listing: the test must pass when run on its own, not only after the one above.

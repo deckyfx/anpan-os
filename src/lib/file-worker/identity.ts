@@ -35,6 +35,15 @@ function parseIds(text: string | null): number[] | null {
 }
 
 /**
+ * The account name of `uid`, or null when there is none (a uid used inside a container, or a
+ * removed user). For showing who owns a file, not for deciding anything.
+ */
+export async function userNameOf(uid: number): Promise<string | null> {
+  const name = await runId(["-nu", String(uid)]).catch(() => null);
+  return name && !/\s/.test(name) ? name : null;
+}
+
+/**
  * The identity of the user `uid`: its primary group and supplementary groups as the
  * account database gives them.
  *

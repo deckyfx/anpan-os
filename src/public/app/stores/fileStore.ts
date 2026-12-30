@@ -8,6 +8,8 @@ import { listingCache, nextReadMark, sortEntries } from "../pages/files/listing-
 import { useToastStore } from "./toastStore";
 import { UploadControl, newUploadId, uploadInChunks } from "../lib/chunked-upload";
 import { readStartAnswer, useJobsStore } from "./jobsStore";
+import { useViewOptionsStore } from "./viewOptionsStore";
+import { arrange, displayOrder } from "../pages/files/view-options";
 
 function debounce<T extends unknown[]>(fn: (...args: T) => void, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -147,6 +149,15 @@ function readShowHidden(): boolean {
   } catch {
     return false;   // private mode / storage disabled
   }
+}
+
+/**
+ * The visible entries in the order they are on screen: sorted and grouped as the view options
+ * say, entries of a folded group left out. A Shift+click range and select-all run over this.
+ */
+export function entriesOnScreen(entries: FileEntry[], showHidden: boolean, filterQuery = ""): FileEntry[] {
+  const { options, collapsed } = useViewOptionsStore.getState();
+  return displayOrder(arrange(visibleEntries(entries, showHidden, filterQuery), options, Date.now()), collapsed);
 }
 
 /**
@@ -1450,9 +1461,9 @@ export const useFileStore = create<FileState>((set, get) => ({
 
   selectRange: (path, add) => {
     set((s) => ({
-      selectedPaths: rangeSelection(visibleEntries(s.entries, s.showHidden, s.filterQuery), s.selectionAnchor, path, s.selectedPaths, add),
+      selectedPaths: rangeSelection(entriesOnScreen(s.entries, s.showHidden, s.filterQuery), s.selectionAnchor, path, s.selectedPaths, add),
       // A range with no anchor shown starts at the entry clicked, which becomes the anchor.
-      selectionAnchor: s.selectionAnchor !== null && visibleEntries(s.entries, s.showHidden, s.filterQuery).some(e => e.path === s.selectionAnchor)
+      selectionAnchor: s.selectionAnchor !== null && entriesOnScreen(s.entries, s.showHidden, s.filterQuery).some(e => e.path === s.selectionAnchor)
         ? s.selectionAnchor : path,
     }));
   },
@@ -1463,7 +1474,8 @@ export const useFileStore = create<FileState>((set, get) => ({
     set((s) => {
       // Scoped to visible entries: selecting a dotfile the user cannot see would leave
       // them holding a selection they have no way to inspect or clear.
-      const visible = visibleEntries(s.entries, s.showHidden, s.filterQuery);
+      // A folded group's entries are not on screen either.
+      const visible = entriesOnScreen(s.entries, s.showHidden, s.filterQuery);
       const allSelected = visible.length > 0 && visible.every(e => s.selectedPaths.has(e.path));
       return { selectedPaths: allSelected ? new Set<string>() : new Set(visible.map(e => e.path)) };
     });

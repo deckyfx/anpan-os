@@ -8,6 +8,7 @@
  */
 import { readdir, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
+import { userNameOf } from "./file-worker/identity";
 
 /** One entry of a listing, as GET /api/files/list answers it. */
 export interface FileEntry {
@@ -21,6 +22,13 @@ export interface FileEntry {
   mode:     string;
   uid:      number;
   gid:      number;
+  /**
+   * When it was made (ms), or null where the filesystem keeps no creation time (some network
+   * and FUSE mounts): a missing value rather than a wrong one.
+   */
+  created:  number | null;
+  /** The account name of `uid`, or null when the uid has none. */
+  owner:    string | null;
 }
 
 /** How many stats run at once by default. */
@@ -48,7 +56,7 @@ export async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (
 }
 
 /** The entry for `name` in `dirPath`, or null when it cannot be stat'd. */
-async function entryFor(dirPath: string, name: string): Promise<FileEntry | null> {
+async function entryFor(dirPath: string, name: string): Promise<Omit<FileEntry, "owner"> | null> {
   const full = join(dirPath, name);
   try {
     const s = await stat(full);
@@ -63,6 +71,7 @@ async function entryFor(dirPath: string, name: string): Promise<FileEntry | null
       mode:     (s.mode & 0o777).toString(8).padStart(3, "0"),
       uid:      s.uid,
       gid:      s.gid,
+      created:  s.birthtimeMs > 0 ? s.birthtimeMs : null,
     };
   } catch {
     // Skipped: a broken symlink, a permission error, or a name gone since readdir.
@@ -76,6 +85,31 @@ async function entryFor(dirPath: string, name: string): Promise<FileEntry | null
  */
 export async function listDir(dirPath: string, concurrency = LIST_CONCURRENCY): Promise<FileEntry[]> {
   const names = await readdir(dirPath);
-  const entries = await mapBounded(names, concurrency, name => entryFor(dirPath, name));
-  return entries.filter((e): e is FileEntry => e !== null);
+  const stats = (await mapBounded(names, concurrency, name => entryFor(dirPath, name)))
+    .filter((e): e is Omit<FileEntry, "owner"> => e !== null);
+  // A folder usually has one or two owners: each is looked up once, not once per entry.
+  const owners = new Map<number, string | null>();
+  await Promise.all([...new Set(stats.map(e => e.uid))].map(async uid => { owners.set(uid, await ownerName(uid)); }));
+  return stats.map(e => ({ ...e, owner: owners.get(e.uid) ?? null }));
+}
+
+/** How long an owner's name is kept before it is looked up again. */
+const OWNER_TTL_MS = 10 * 60_000;
+const ownerNames = new Map<number, { name: string | null; at: number }>();
+
+/**
+ * The account name of `uid`, cached: a listing would otherwise start a process per owner
+ * every time a folder opens. A rename of an account shows within ten minutes.
+ */
+export async function ownerName(uid: number, lookup: (uid: number) => Promise<string | null> = userNameOf): Promise<string | null> {
+  const hit = ownerNames.get(uid);
+  if (hit && Date.now() - hit.at < OWNER_TTL_MS) return hit.name;
+  const name = await lookup(uid).catch(() => null);
+  ownerNames.set(uid, { name, at: Date.now() });
+  return name;
+}
+
+/** Forget the cached owner names (tests). */
+export function clearOwnerNames(): void {
+  ownerNames.clear();
 }
