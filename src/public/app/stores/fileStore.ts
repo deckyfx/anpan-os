@@ -9,7 +9,7 @@ import { useToastStore } from "./toastStore";
 import { UploadControl, newUploadId, uploadInChunks } from "../lib/chunked-upload";
 import { readStartAnswer, useJobsStore } from "./jobsStore";
 import { useViewOptionsStore } from "./viewOptionsStore";
-import { arrange, displayOrder } from "../pages/files/view-options";
+import { arrange, displayOrder, foldedGroups } from "../pages/files/view-options";
 
 function debounce<T extends unknown[]>(fn: (...args: T) => void, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -156,8 +156,9 @@ function readShowHidden(): boolean {
  * say, entries of a folded group left out. A Shift+click range and select-all run over this.
  */
 export function entriesOnScreen(entries: FileEntry[], showHidden: boolean, filterQuery = ""): FileEntry[] {
-  const { options, collapsed } = useViewOptionsStore.getState();
-  return displayOrder(arrange(visibleEntries(entries, showHidden, filterQuery), options, Date.now()), collapsed);
+  // The same day and folding as the listing on screen (FilesPage), so both see one order.
+  const { options, collapsed, today } = useViewOptionsStore.getState();
+  return displayOrder(arrange(visibleEntries(entries, showHidden, filterQuery), options, today), foldedGroups(options, collapsed));
 }
 
 /**
@@ -1070,8 +1071,13 @@ export const useFileStore = create<FileState>((set, get) => ({
       return await uncertainNewFolder(folder, name);
     }
     await refreshAfterChange([folder]);
-    // Selected, so it can be found in a long folder; only while that folder is still on screen.
-    if (get().currentPath === folder) set({ selectedPaths: new Set([target]), selectionAnchor: target });
+    // Selected, so it can be found in a long folder: only while it is on screen. A filter it
+    // does not match, or a folded Folders group, is left as the user set it, and nothing
+    // hidden is selected.
+    const s = get();
+    if (s.currentPath === folder && entriesOnScreen(s.entries, s.showHidden, s.filterQuery).some(e => e.path === target)) {
+      set({ selectedPaths: new Set([target]), selectionAnchor: target });
+    }
     return null;
   },
 

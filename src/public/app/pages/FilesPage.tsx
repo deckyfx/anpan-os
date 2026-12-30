@@ -26,7 +26,7 @@ import { FilePreview }   from "./files/FilePreview";
 import { ChmodDialog }   from "./files/ChmodDialog";
 import { ListingTable }  from "./files/ListingTable";
 import { useViewOptionsStore } from "../stores/viewOptionsStore";
-import { arrange, displayOrder } from "./files/view-options";
+import { arrange, displayOrder, foldedGroups } from "./files/view-options";
 import { GridView }      from "./files/GridView";
 import { SambaManagerDialog } from "./files/SambaManagerDialog";
 import { AddShareDialog }     from "./files/AddShareDialog";
@@ -368,23 +368,26 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
   const hiddenCount = entries.length - filterableCount;
 
   // Sorted and grouped as this browser's view options say; the same order a Shift+click runs over.
-  const { options: viewOptions, collapsed, update: updateView, sortBy, toggleGroup } = useViewOptionsStore();
-  const groups = useMemo(() => arrange(shownEntries, viewOptions, Date.now()), [shownEntries, viewOptions]);
-  const onScreen = useMemo(() => displayOrder(groups, collapsed), [groups, collapsed]);
-  /** Fold or unfold a group. Folding drops its entries from the selection: what is not on screen is not acted on. */
-  const handleToggleGroup = (key: string) => {
-    const folding = !collapsed.has(key);
-    toggleGroup(key);
-    if (!folding) return;
-    const inGroup = new Set(groups.find(g => g.key === key)?.entries.map(e => e.path) ?? []);
+  const { options: viewOptions, collapsed, today, refreshDay, update: updateView, sortBy, toggleGroup } = useViewOptionsStore();
+  const groups = useMemo(() => arrange(shownEntries, viewOptions, today), [shownEntries, viewOptions, today]);
+  const onScreen = useMemo(() => displayOrder(groups, foldedGroups(viewOptions, collapsed)), [groups, viewOptions, collapsed]);
+  // A page left open past midnight moves its date groups on (Today becomes Yesterday).
+  useEffect(() => {
+    const timer = setInterval(refreshDay, 60_000);
+    return () => clearInterval(timer);
+  }, [refreshDay]);
+  // Nothing off screen stays selected, however it went: a group folded, folding turned back
+  // on with a group still folded, another grouping. What is not shown is not acted on.
+  useEffect(() => {
     const { selectedPaths: selected } = useFileStore.getState();
-    if ([...selected].some(p => inGroup.has(p))) {
-      useFileStore.setState({ selectedPaths: new Set([...selected].filter(p => !inGroup.has(p))) });
+    if (selected.size === 0) return;
+    const shown = new Set(onScreen.map(e => e.path));
+    if ([...selected].some(p => !shown.has(p))) {
+      useFileStore.setState({ selectedPaths: new Set([...selected].filter(p => shown.has(p))) });
     }
-  };
-
+  }, [onScreen]);
   const sharedRowProps = {
-    entries: onScreen, groups, options: viewOptions, collapsed, onToggleGroup: handleToggleGroup,
+    entries: onScreen, groups, options: viewOptions, collapsed, onToggleGroup: toggleGroup,
     selectedPaths,
     sharedPaths: allSharedPaths, clipboard,
     onRowClick: handleRowClick, onRowOpen: openEntry, onRowCtx: handleRowCtx,

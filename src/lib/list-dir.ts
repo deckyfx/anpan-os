@@ -95,16 +95,27 @@ export async function listDir(dirPath: string, concurrency = LIST_CONCURRENCY): 
 
 /** How long an owner's name is kept before it is looked up again. */
 const OWNER_TTL_MS = 10 * 60_000;
+/** How long a listing waits for an owner's name: past it the owner shows as its uid. */
+export const OWNER_LOOKUP_MS = 2_000;
 const ownerNames = new Map<number, { name: string | null; at: number }>();
 
 /**
  * The account name of `uid`, cached: a listing would otherwise start a process per owner
  * every time a folder opens. A rename of an account shows within ten minutes.
  */
-export async function ownerName(uid: number, lookup: (uid: number) => Promise<string | null> = userNameOf): Promise<string | null> {
+export async function ownerName(
+  uid: number,
+  lookup: (uid: number) => Promise<string | null> = uid => userNameOf(uid, OWNER_LOOKUP_MS),
+  waitMs = OWNER_LOOKUP_MS,
+): Promise<string | null> {
   const hit = ownerNames.get(uid);
   if (hit && Date.now() - hit.at < OWNER_TTL_MS) return hit.name;
-  const name = await lookup(uid).catch(() => null);
+  // A name is only for showing: a lookup that hangs (a directory server that does not answer)
+  // must not hold the listing. The lookup's own process is killed at the same deadline.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), waitMs); });
+  const name = await Promise.race([lookup(uid).catch(() => null), late]);
+  clearTimeout(timer);
   ownerNames.set(uid, { name, at: Date.now() });
   return name;
 }

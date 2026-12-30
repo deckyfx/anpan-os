@@ -88,6 +88,14 @@ describe("ownerName", () => {
     clearOwnerNames();
   });
 
+  test("a lookup that never answers is given up on, and the listing goes on without the name", async () => {
+    clearOwnerNames();
+    const started = Date.now();
+    expect(await ownerName(8, () => new Promise<string | null>(() => {}), 30)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    clearOwnerNames();
+  });
+
   test("a lookup that fails is a missing name, not a failed listing", async () => {
     clearOwnerNames();
     expect(await ownerName(7, async () => { throw new Error("id is not installed"); })).toBeNull();

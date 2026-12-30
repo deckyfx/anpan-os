@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import {
-  DEFAULT_VIEW_OPTIONS, isDefault, parseViewOptions, sortFromHeader,
+  DEFAULT_VIEW_OPTIONS, isDefault, parseViewOptions, sortFromHeader, startOfDay,
   type SortKey, type ViewOptions,
 } from "../pages/files/view-options";
 
@@ -31,6 +31,13 @@ interface ViewOptionsState {
   options:   ViewOptions;
   /** Group headings folded away, by key. For this page only: not kept. */
   collapsed: ReadonlySet<string>;
+  /**
+   * The start of today: what date groups are worked out against, by the listing and by the
+   * selection alike, so both put an entry in the same group. Moves on with `refreshDay`.
+   */
+  today:     number;
+  /** Move `today` on if the day has changed (a page left open past midnight). */
+  refreshDay:  () => void;
   /** Change some options, and keep them. */
   update:      (patch: Partial<ViewOptions>) => void;
   /** Put back options as they were (the dialog's Cancel). */
@@ -43,6 +50,12 @@ interface ViewOptionsState {
 export const useViewOptionsStore = create<ViewOptionsState>((set, get) => ({
   options:   readStored(),
   collapsed: new Set<string>(),
+  today:     startOfDay(Date.now()),
+
+  refreshDay: () => {
+    const today = startOfDay(Date.now());
+    if (today !== get().today) set({ today });
+  },
 
   update: (patch) => {
     const prev = get().options;

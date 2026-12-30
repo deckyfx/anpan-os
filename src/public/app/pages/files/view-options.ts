@@ -252,8 +252,11 @@ export function isDefault(options: ViewOptions): boolean {
 
 // ─── Sorting and grouping ───────────────────────────────────────────────────
 
-/** A time stat could not give (a creation time on a filesystem that keeps none). */
-const known = (t: number | null | undefined): t is number => typeof t === "number" && t > 0;
+/**
+ * Whether a time is known. Null (a creation time the filesystem keeps none of) is not; 0 and
+ * earlier are real times (a file stamped 1970) and sort and group as such.
+ */
+const known = (t: number | null | undefined): t is number => typeof t === "number" && Number.isFinite(t);
 
 /** `entries` in the order `options` sorts them; a new array. Unknown times go last both ways. */
 export function sortForView<T extends FileEntry>(entries: readonly T[], options: ViewOptions): T[] {
@@ -290,7 +293,8 @@ export function kindOf(entry: FileEntry): string {
   if (IMAGE_EXTS.has(ext)) return "Images";
   if (ARCHIVE_EXTS.has(ext)) return "Archives";
   if (DOCUMENT_EXTS.has(ext)) return "Documents";
-  if (ext in CODE_BADGES) return "Code";
+  // Own keys only: `in` would also take "constructor" and the other inherited names.
+  if (Object.hasOwn(CODE_BADGES, ext)) return "Code";
   return "Other";
 }
 const DOCUMENT_EXTS = new Set(["pdf", "txt", "md", "doc", "docx", "odt", "rtf", "srt", "ass", "vtt", "csv", "xls", "xlsx", "ods", "ppt", "pptx", "epub"]);
@@ -371,9 +375,20 @@ export function arrange<T extends FileEntry>(entries: readonly T[], options: Vie
     .map(([title, { entries: under }]) => ({ key: title, title, entries: under }));
 }
 
-/** The entries in the order they are on screen, collapsed groups left out: what a Shift+click range runs over. */
+/** The groups folded now: none while groups cannot fold, whatever was folded before. */
+export function foldedGroups(options: ViewOptions, collapsed: ReadonlySet<string>): ReadonlySet<string> {
+  return options.collapsible ? collapsed : new Set<string>();
+}
+
+/** The entries in the order they are on screen, folded groups left out: what a Shift+click range runs over. */
 export function displayOrder<T extends FileEntry>(groups: readonly EntryGroup<T>[], collapsed: ReadonlySet<string>): T[] {
   return groups.flatMap(g => (g.title !== null && collapsed.has(g.key) ? [] : g.entries));
+}
+
+/** The start of the reader's day containing `time`: the "now" date groups are worked out against. */
+export function startOfDay(time: number): number {
+  const d = new Date(time);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
 // ─── Cells ──────────────────────────────────────────────────────────────────

@@ -39,7 +39,7 @@ interface Snapshot { options: ViewOptions; viewMode: ViewMode; showHidden: boole
  */
 export function FileBrowserConfigDialog({ open, onClose }: Props) {
   const { fileBrowserConfig, saveFileBrowserConfig, currentPath, homePath, entries, viewMode, setViewMode, showHidden, toggleShowHidden } = useFileStore();
-  const { options, update, replace } = useViewOptionsStore();
+  const { options, update, replace, today } = useViewOptionsStore();
   const id = useId();
   const startPathId = useId();
   const startHintId = useId();
@@ -105,10 +105,10 @@ export function FileBrowserConfigDialog({ open, onClose }: Props) {
 
   // The preview: this folder's first entries, arranged as the options now say.
   const previewGroups = useMemo(() => {
-    const sample = arrange(visibleEntries(entries, showHidden), options, Date.now())
+    const sample = arrange(visibleEntries(entries, showHidden), options, today)
       .flatMap(g => g.entries).slice(0, PREVIEW_ENTRIES);
-    return arrange(sample, options, Date.now());
-  }, [entries, showHidden, options]);
+    return arrange(sample, options, today);
+  }, [entries, showHidden, options, today]);
   const noop = () => {};
 
   const footer = (
@@ -354,7 +354,9 @@ function WidthInput({ value, label, onCommit }: { value: number; label: string; 
   useEffect(() => { setText(String(value)); }, [value]);
   const commit = () => {
     const n = Number(text);
-    if (Number.isFinite(n) && n > 0) onCommit(n);
+    // Only an edit is kept: leaving the field as it was must not turn a column's own width
+    // into a chosen one (which ends the default layout).
+    if (Number.isFinite(n) && n > 0 && Math.round(n) !== value) onCommit(n);
     else setText(String(value));
   };
   return (

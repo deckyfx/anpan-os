@@ -103,6 +103,11 @@ describe("the store's anchor", () => {
       s().clearSelection();
       s().toggleSelectAll();
       expect([...s().selectedPaths].sort()).toEqual(["/d/b.txt", "/d/d.txt"]);
+      // With folding turned off, a group folded before is on screen again, and counts.
+      useViewOptionsStore.setState({ options: { ...parseViewOptions(null), sort: "size", dir: "desc", group: "kind", collapsible: false }, collapsed: new Set(["Videos"]) });
+      s().clearSelection();
+      s().toggleSelectAll();
+      expect(s().selectedPaths.size).toBe(4);
     } finally {
       useViewOptionsStore.setState({ options: parseViewOptions(null), collapsed: new Set() });
     }

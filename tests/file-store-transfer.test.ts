@@ -577,3 +577,19 @@ test("New folder whose answer says nothing certain says so and re-reads the fold
   }
   expect(listCount.get("/nf3") ?? 0).toBeGreaterThan(lists);
 });
+
+test("New folder hidden by the filter is made but not selected: nothing off screen is selected", async () => {
+  const { useFileStore } = await load();
+  contents.set("/nf4", [entry("/nf4", "photo.jpg")]);
+  await useFileStore.getState().navigateTo("/nf4");
+  useFileStore.setState({ filterQuery: "photo", selectedPaths: new Set() });
+  mkdirAnswer = { status: 200, body: { ok: true } };
+  contents.set("/nf4", [entry("/nf4", "photo.jpg"), entry("/nf4", "Trip", true)]);
+  try {
+    expect(await useFileStore.getState().createFolder("Trip")).toBeNull();
+    expect(useFileStore.getState().entries.some(e => e.name === "Trip")).toBe(true);
+    expect(useFileStore.getState().selectedPaths.size).toBe(0);
+  } finally {
+    useFileStore.setState({ filterQuery: "" });
+  }
+});

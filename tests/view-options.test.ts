@@ -1,7 +1,7 @@
 import { test, expect, describe, afterEach } from "bun:test";
 import {
   COLUMN_INFO, COLUMN_KEYS, COLUMN_WIDTH, DEFAULT_VIEW_OPTIONS, NAME_MIN_WIDTH,
-  arrange, completeColumns, displayOrder, dropSide, gridTemplate, isDefault, kindOf, listMinWidth, moveColumn, moveEdge,
+  arrange, completeColumns, displayOrder, dropSide, foldedGroups, startOfDay, gridTemplate, isDefault, kindOf, listMinWidth, moveColumn, moveEdge,
   parseViewOptions, permissionsText, setWidth, showColumn, sortForView, sortFromHeader, stepColumn, widthOf,
   type Column, type ViewOptions,
 } from "../src/public/app/pages/files/view-options";
@@ -154,6 +154,14 @@ describe("sorting", () => {
     expect(names(sortForView(list, opts({ sort: "created", dir: "asc" })))).toEqual(["a", "c", "b"]);
   });
 
+  test("a time of 0 or before (a file stamped 1970) is a real time, not an unknown one", () => {
+    const list = [file("new", 1, 0), file("epoch", 1, 0, { modified: 0 }), file("before", 1, 0, { modified: -86_400_000 })];
+    expect(names(sortForView(list, opts({ sort: "modified", dir: "asc" })))).toEqual(["before", "epoch", "new"]);
+    const groups = arrange(list, opts({ group: "modified" }), NOW);
+    expect(groups.find(g => g.title === "Older")?.entries.map(e => e.name).sort()).toEqual(["before", "epoch"]);
+    expect(groups.some(g => g.title === "Unknown")).toBe(false);
+  });
+
   test("the input is left as it was", () => {
     const copy = [...entries];
     sortForView(entries, opts({ sort: "size" }));
@@ -178,6 +186,9 @@ describe("grouping", () => {
     const groups = arrange(entries, opts({ group: "kind" }), NOW);
     expect(groups.map(g => g.title)).toEqual(["Folders", "Videos", "Audio", "Images", "Documents", "Code", "Archives", "Other"]);
     expect(kindOf(file("x.MKV".toLowerCase(), 1, 0))).toBe("Videos");
+    // Only declared extensions are code: an inherited object key is not one.
+    expect(kindOf(file("data.constructor", 1, 0))).toBe("Other");
+    expect(kindOf(file("x.tostring", 1, 0))).toBe("Other");
   });
 
   test("by date modified, by calendar day; oldest first turns the groups round", () => {
@@ -221,6 +232,13 @@ describe("grouping", () => {
     const list = [file("beta", 1, 0), file("Alpha", 1, 0), file("2nd", 1, 0), file("_x", 1, 0), file("ébène", 1, 0)];
     expect(arrange(list, opts({ group: "letter", foldersFirst: false }), NOW).map(g => g.title)).toEqual(["#", "A", "B", "É"]);
     expect(arrange(list, opts({ group: "letter", foldersFirst: false, dir: "desc" }), NOW).map(g => g.title)).toEqual(["É", "B", "A", "#"]);
+  });
+
+  test("while groups cannot fold, none counts as folded, whatever was folded before", () => {
+    const folded = new Set(["Videos"]);
+    expect([...foldedGroups(opts({ collapsible: true }), folded)]).toEqual(["Videos"]);
+    expect(foldedGroups(opts({ collapsible: false }), folded).size).toBe(0);
+    expect(startOfDay(NOW)).toBe(new Date(2026, 11, 30).getTime());
   });
 
   test("the order on screen leaves out folded groups", () => {
@@ -301,6 +319,19 @@ describe("the store", () => {
     expect(s().collapsed.has("Videos")).toBe(true);
     s().update({ group: "size" });
     expect(s().collapsed.size).toBe(0);
+  });
+
+  test("the day groups are worked out against moves on when the day changes, not before", async () => {
+    fakeStorage();
+    const { useViewOptionsStore } = await import("../src/public/app/stores/viewOptionsStore");
+    const today = startOfDay(Date.now());
+    useViewOptionsStore.setState({ today });
+    const before = useViewOptionsStore.getState();
+    useViewOptionsStore.getState().refreshDay();
+    expect(useViewOptionsStore.getState()).toBe(before);
+    useViewOptionsStore.setState({ today: today - DAY });
+    useViewOptionsStore.getState().refreshDay();
+    expect(useViewOptionsStore.getState().today).toBe(today);
   });
 
   test("blocked storage never throws; the change still applies", async () => {
