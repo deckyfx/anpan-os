@@ -80,9 +80,9 @@ const NARROW_HIDDEN: ReadonlySet<ColumnKey> = new Set(["type", "modified"]);
  * The grid templates: one from `sm` up, one below it. In the default layout the narrow one
  * leaves out the columns that step aside; otherwise both are the same.
  */
-function templates(columns: readonly Column[]): { wide: string; narrow: string } {
+function templates(columns: readonly Column[], stepAside = isDefaultLayout(columns)): { wide: string; narrow: string } {
   const wide = gridTemplate(columns, "var(--check)");
-  if (!isDefaultLayout(columns)) return { wide, narrow: wide };
+  if (!stepAside) return { wide, narrow: wide };
   return { wide, narrow: gridTemplate(columns.map(c => (NARROW_HIDDEN.has(c.key) ? { ...c, shown: false } : c)), "var(--check)") };
 }
 
@@ -258,8 +258,9 @@ function ListingHeader({ shown, columns, options, gridRow, hideNarrow, listRef, 
   const preview = (next: Column[]) => {
     const list = listRef.current;
     if (!list) return;
-    // Both templates: below `sm` the rows read the narrow one.
-    const t = templates(next);
+    // Both templates: below `sm` the rows read the narrow one. While dragging, the columns
+    // that step aside stay hidden as the cells are (the layout changes when the resize ends).
+    const t = templates(next, narrow);
     list.style.setProperty("--cols", t.wide);
     list.style.setProperty("--cols-narrow", t.narrow);
     if (!narrow) list.style.setProperty("min-width", `calc(var(--check) + ${listMinWidth(next) / 16}rem)`);
