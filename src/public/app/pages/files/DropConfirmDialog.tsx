@@ -2,8 +2,8 @@ import { Dialog } from "../../components/Dialog";
 import { useEntryDragStore, type PendingDrop } from "../../stores/entryDragStore";
 import { useFileStore } from "../../stores/fileStore";
 import { ArrowDown, Folder } from "lucide-react";
-import { baseName, listedEntries } from "./drag";
-import { FileIcon } from "./FileIcon";
+import { baseName } from "./drag";
+import { EntryList } from "./EntryList";
 import { itemCount } from "./helpers";
 import type { FileEntry } from "./types";
 
@@ -46,7 +46,6 @@ export function DropConfirmDialog({ drop, onClose, onConfirm }: {
   const entries = useFileStore(s => s.entries);
   const byPath = new Map(entries.map(e => [e.path, e]));
   const items = drop.paths.map(path => byPath.get(path) ?? ({ name: baseName(path), path, isDir: false, ext: "" } as FileEntry));
-  const { listed, more } = listedEntries(items);
   const folder = baseName(drop.destination);
   return (
     <Dialog
@@ -62,19 +61,7 @@ export function DropConfirmDialog({ drop, onClose, onConfirm }: {
         </>
       }
     >
-      {/* One row per name, each with its icon, so where one name ends and the next starts is
-          plain; what is only counted is set apart in a quieter line. */}
-      <ul aria-label="Items" className="rounded-lg border border-gray-700 divide-y divide-gray-800 overflow-hidden">
-        {listed.map(item => (
-          <li key={item.path} className="flex items-center gap-2.5 px-3 py-2 bg-gray-800/40">
-            <FileIcon entry={item} />
-            <span className="min-w-0 text-sm font-medium text-gray-100 break-words">{item.name}</span>
-          </li>
-        ))}
-        {more > 0 && (
-          <li className="px-3 py-2 text-xs text-gray-500">+ {itemCount(more)} more</li>
-        )}
-      </ul>
+      <EntryList entries={items} max={2} />
       <p className="flex items-center gap-1.5 my-2 pl-3 text-xs text-gray-500">
         <ArrowDown size={13} aria-hidden="true" /> into
       </p>

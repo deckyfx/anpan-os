@@ -119,14 +119,3 @@ export function baseName(path: string): string {
   const clean = normalizePath(path);
   return clean === "/" ? "/" : clean.slice(clean.lastIndexOf("/") + 1);
 }
-
-/**
- * The dragged entries the confirmation lists one per row, and how many more it only counts.
- * All of them when they fit in `limit` rows; otherwise one row fewer, so the last row can say
- * "+ N more" (never "+ 1 more" where that one name would have fitted).
- */
-export function listedEntries<T>(items: readonly T[], limit = 3): { listed: T[]; more: number } {
-  if (items.length <= limit) return { listed: [...items], more: 0 };
-  const listed = items.slice(0, Math.max(1, limit - 1));
-  return { listed, more: items.length - listed.length };
-}

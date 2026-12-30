@@ -14,7 +14,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Dialog }        from "../components/Dialog";
 import { SidePanel, useSidePanel } from "../components/SidePanel";
 import type { FileEntry } from "./files/types";
-import { clickIntent, contextTargets, copyPathText, formatSize, itemCount, parentPath, selectionWithContextEntry, summarizeNames, transferProblem, type CopyPathKind } from "./files/helpers";
+import { clickIntent, contextTargets, copyPathText, formatSize, itemCount, parentPath, selectionWithContextEntry, transferProblem, type CopyPathKind } from "./files/helpers";
 import { AddressBar }    from "./files/AddressBar";
 import { isWithinRoot }  from "./files/breadcrumbs";
 import { JobView }       from "../components/JobView";
@@ -42,6 +42,7 @@ import { WrapFolderDialogs } from "./files/WrapFolderDialog";
 import { NewFolderDialogs } from "./files/NewFolderDialog";
 import { FolderSize } from "./files/FolderSize";
 import { DropConfirmDialogs } from "./files/DropConfirmDialog";
+import { EntryList } from "./files/EntryList";
 import { endEntryDrag, entryElement, listingDropHandlers, startEntryDrag } from "./files/drag-events";
 import { useMarquee } from "./files/useMarquee";
 import { isTextEntry, overlayOpen } from "../lib/keyboard";
@@ -679,19 +680,12 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
       {/* Delete confirm */}
       {/* Several entries are listed by name: the menu was opened on one of them, and the
           dialog must not read as if only that one goes. */}
-      <ConfirmDialog open={deleteTargets.length > 0} title={deleteTargets.length === 1 ? "Delete" : `Delete ${itemCount(deleteTargets.length)}`}
-        message={deleteTargets.length === 1
-          ? `Delete "${deleteTargets[0]?.name}"? This cannot be undone.`
-          : `Delete these ${itemCount(deleteTargets.length)}? This cannot be undone.`}
-        details={deleteTargets.length > 1 && (() => {
-          const { shown, more } = summarizeNames(deleteTargets.map(t => t.name));
-          return (
-            <ul className="mt-3 max-h-48 overflow-y-auto text-sm text-gray-200 font-mono space-y-0.5 break-all">
-              {shown.map(n => <li key={n}>{n}</li>)}
-              {more > 0 && <li className="text-gray-500 font-sans">and {more} more</li>}
-            </ul>
-          );
-        })()}
+      <ConfirmDialog open={deleteTargets.length > 0}
+        title={deleteTargets.length === 1 ? `Delete “${deleteTargets[0]?.name}”?` : `Delete ${itemCount(deleteTargets.length)}?`}
+        message="This cannot be undone."
+        details={deleteTargets.length > 0 && (
+          <div className="mt-3"><EntryList entries={deleteTargets} max={6} danger label="To delete" /></div>
+        )}
         confirmLabel={deleteTargets.length === 1 ? "Delete" : `Delete ${itemCount(deleteTargets.length)}`}
         danger onConfirm={confirmDelete} onCancel={() => setDeleteTargets([])} />
 
