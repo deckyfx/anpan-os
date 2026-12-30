@@ -39,6 +39,7 @@ import { entryMenu, iconRow, pasteDestination, type ItemId, type MenuGroup, type
 import { Id3EditorDialog } from "./files/Id3EditorDialog";
 import { RenameDialogs }   from "./files/RenameDialogs";
 import { WrapFolderDialogs } from "./files/WrapFolderDialog";
+import { NewFolderDialogs } from "./files/NewFolderDialog";
 import { FolderSize } from "./files/FolderSize";
 import { isTextEntry, overlayOpen } from "../lib/keyboard";
 
@@ -86,7 +87,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
     // Delete
     deleteTargets, setDeleteTargets, confirmDelete,
     // New folder
-    creatingFolder, newFolderName, setCreatingFolder, setNewFolderName, commitNewFolder,
+    setNewFolderOpen,
     // View / selection
     viewMode, setViewMode, selectedPaths, toggleSelect, toggleSelectAll,
     showHidden, toggleShowHidden,
@@ -384,11 +385,9 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
 
   const sharedRowProps = {
     entries: onScreen, groups, options: viewOptions, collapsed, onToggleGroup: handleToggleGroup,
-    creatingFolder, newFolderName, selectedPaths,
+    selectedPaths,
     sharedPaths: allSharedPaths, clipboard,
     onRowClick: handleRowClick, onRowOpen: openEntry, onRowCtx: handleRowCtx,
-    onFolderNameChange: setNewFolderName, onFolderCommit: commitNewFolder,
-    onFolderCancel: () => setCreatingFolder(false),
     onToggleSelect: toggleSelect, onToggleSelectAll: toggleSelectAll,
   };
 
@@ -513,7 +512,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
           className="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-50 shrink-0">
           ↑ Upload
         </button>
-        <button onClick={() => { setCreatingFolder(true); setNewFolderName(""); }}
+        <button onClick={() => setNewFolderOpen(true)}
           className="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors shrink-0">
           + Folder
         </button>
@@ -739,6 +738,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
 
       <RenameDialogs />
       <WrapFolderDialogs />
+      <NewFolderDialogs />
 
       <UploadProgressDialog />
       <OperationProgressDialog />
@@ -794,7 +794,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
             </>
           ) : (
             <>
-              <CtxItem label="New Folder"    icon={<FolderPlus size={14} />} onClick={() => { setCreatingFolder(true); setNewFolderName(""); setCtxMenu(null); }} />
+              <CtxItem label="New Folder"    icon={<FolderPlus size={14} />} onClick={() => { setNewFolderOpen(true); setCtxMenu(null); }} />
               <CtxItem label="Upload files…" icon={<Upload      size={14} />} onClick={() => { fileInputRef.current?.click(); setCtxMenu(null); }} />
               {clipboard && (
                 <CtxItem label={`Paste ${itemCount(clipboard.paths.length)} Here`} icon={<ClipboardPaste size={14} />}

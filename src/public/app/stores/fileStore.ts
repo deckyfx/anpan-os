@@ -228,8 +228,8 @@ interface FileState {
   deleteTargets: FileEntry[];
 
   // ── New folder ────────────────────────────────────────────────────────────
-  creatingFolder: boolean;
-  newFolderName:  string;
+  /** The New folder dialog is open. */
+  newFolderOpen:  boolean;
 
   // ── View / selection ──────────────────────────────────────────────────────
   viewMode:      ViewMode;
@@ -365,7 +365,11 @@ interface FileState {
   renameEntries:    (renames: { entry: FileEntry; newName: string }[]) => Promise<BatchRenameFailure | null>;
   confirmDelete:    () => Promise<void>;
   setDeleteTargets: (entries: FileEntry[]) => void;
-  commitNewFolder:  () => Promise<void>;
+  /**
+   * Make the folder `name` in the folder on screen, refusing a name already taken. Null once it
+   * is made (and selected); otherwise why not, or that the answer was lost.
+   */
+  createFolder:     (name: string) => Promise<string | null>;
   /**
    * Make a new folder `name` beside `entries` and move them into it. The folder is made
    * only if no entry has that name (the server refuses one already there); resolves to why it
@@ -448,8 +452,7 @@ interface FileState {
   setRenameTargets:     (entries: FileEntry[]) => void;
   setWrapTargets:       (entries: FileEntry[]) => void;
   setDeleteTarget:      (e: FileEntry | null) => void; // kept for legacy single-item callers
-  setCreatingFolder:    (v: boolean) => void;
-  setNewFolderName:     (v: string) => void;
+  setNewFolderOpen:     (v: boolean) => void;
   setViewMode:          (v: ViewMode) => void;
   setCtxMenu:           (m: CtxMenu | null) => void;
   setUploadItems:       (items: UploadItem[]) => void;
@@ -604,8 +607,7 @@ export const useFileStore = create<FileState>((set, get) => ({
 
   deleteTargets: [],
 
-  creatingFolder: false,
-  newFolderName:  "",
+  newFolderOpen:  false,
 
   viewMode:      "list",
   showHidden:    readShowHidden(),
@@ -1052,15 +1054,25 @@ export const useFileStore = create<FileState>((set, get) => ({
     return null;
   },
 
-  commitNewFolder: async () => {
-    const { newFolderName, currentPath, loadDirContent } = get();
-    if (!newFolderName.trim()) { set({ creatingFolder: false }); return; }
-    const path = (currentPath.endsWith("/") ? currentPath : currentPath + "/") + newFolderName.trim();
+  createFolder: async (name) => {
+    const folder = get().currentPath;
+    const target = joinName(folder, name);
     try {
-      const { error } = await api.api.files.mkdir.post({ path });
-      if (!error) await loadDirContent(currentPath);
-    } catch { /* ignore */ }
-    set({ creatingFolder: false, newFolderName: "" });
+      // Exclusive: a name taken since the dialog opened is refused, never reused.
+      const { error } = await api.api.files.mkdir.post({ path: target, exclusive: true });
+      if (error) {
+        const status = (error as { status?: number }).status ?? 0;
+        const body = error.value as { error?: unknown } | null;
+        if (PREFLIGHT_REFUSALS.has(status) && typeof body?.error === "string") return answerError(error.value, `Could not make "${name}"`);
+        return await uncertainNewFolder(folder, name);
+      }
+    } catch {
+      return await uncertainNewFolder(folder, name);
+    }
+    await refreshAfterChange([folder]);
+    // Selected, so it can be found in a long folder; only while that folder is still on screen.
+    if (get().currentPath === folder) set({ selectedPaths: new Set([target]), selectionAnchor: target });
+    return null;
   },
 
   handleUpload: (files) => {
@@ -1530,8 +1542,7 @@ export const useFileStore = create<FileState>((set, get) => ({
   setWrapTargets:       (wrapTargets) => set({ wrapTargets }),
   setDeleteTarget:      (e) => set({ deleteTargets: e ? [e] : [] }),
   setDeleteTargets:     (deleteTargets) => set({ deleteTargets }),
-  setCreatingFolder:    (creatingFolder) => set({ creatingFolder }),
-  setNewFolderName:     (newFolderName)  => set({ newFolderName }),
+  setNewFolderOpen:     (newFolderOpen)  => set({ newFolderOpen }),
   setViewMode:          (viewMode)     => set({ viewMode }),
   setCtxMenu:           (ctxMenu)      => set({ ctxMenu }),
   setUploadItems:       (uploadItems)  => set({ uploadItems }),
@@ -1667,6 +1678,12 @@ export function wrapCancelledMessage(name: string): string {
 async function uncertainFolder(folder: string, name: string): Promise<string> {
   await refreshAfterChange([folder], []);
   return `No answer came from the server: whether "${name}" was made is not known, and nothing was moved. The folder has been read again.`;
+}
+
+/** A New folder whose answer was lost: the folder is read again, so what happened shows. */
+async function uncertainNewFolder(folder: string, name: string): Promise<string> {
+  await refreshAfterChange([folder], []);
+  return `No answer came from the server: whether "${name}" was made is not known. The folder has been read again.`;
 }
 
 /** A single rename whose answer did not say what happened (lost, or from a proxy in front). */

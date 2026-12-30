@@ -264,9 +264,8 @@ export function FileBrowserConfigDialog({ open, onClose }: Props) {
   function previewProps(groups: ReturnType<typeof arrange>, opts: ViewOptions) {
     return {
       entries: displayOrder(groups, new Set()), groups, options: opts, collapsed: new Set<string>(), onToggleGroup: noop,
-      creatingFolder: false, newFolderName: "", selectedPaths: new Set<string>(),
-      onRowClick: noop, onRowOpen: noop, onRowCtx: noop, onFolderNameChange: noop, onFolderCommit: noop,
-      onFolderCancel: noop, onToggleSelect: noop, onToggleSelectAll: noop,
+      selectedPaths: new Set<string>(),
+      onRowClick: noop, onRowOpen: noop, onRowCtx: noop, onToggleSelect: noop, onToggleSelectAll: noop,
     };
   }
 }

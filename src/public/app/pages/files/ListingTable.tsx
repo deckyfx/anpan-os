@@ -20,8 +20,6 @@ export interface RowProps {
   /** Group headings folded away. */
   collapsed:         ReadonlySet<string>;
   onToggleGroup:     (key: string) => void;
-  creatingFolder:    boolean;
-  newFolderName:     string;
   selectedPaths:     Set<string>;
   sharedPaths?:      Set<string>;
   clipboard?:        { op: "copy" | "cut"; paths: string[] } | null;
@@ -30,9 +28,6 @@ export interface RowProps {
   /** Open an entry: a double-click, or Enter on its row. */
   onRowOpen:         (entry: FileEntry) => void;
   onRowCtx:          (e: React.MouseEvent, entry: FileEntry) => void;
-  onFolderNameChange: (v: string) => void;
-  onFolderCommit:    () => void;
-  onFolderCancel:    () => void;
   onToggleSelect:    (path: string) => void;
   onToggleSelectAll: () => void;
 }
@@ -105,9 +100,8 @@ function cellText(entry: FileEntry, key: ColumnKey): string {
  * so a resize changes that variable while dragging and redraws no row.
  */
 export function ListingTable(props: ListingProps) {
-  const { entries, groups, options, collapsed, onToggleGroup, creatingFolder, newFolderName, selectedPaths, sharedPaths,
+  const { entries, groups, options, collapsed, onToggleGroup, selectedPaths, sharedPaths,
           clipboard, onRowClick, onRowOpen, onRowCtx,
-          onFolderNameChange, onFolderCommit, onFolderCancel,
           onToggleSelect, onToggleSelectAll, onSort, onColumnsChange } = props;
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -144,17 +138,7 @@ export function ListingTable(props: ListingProps) {
         />
       </div>
       <div role="rowgroup">
-        {creatingFolder && (
-          <div role="row" className="py-1">
-            <span role="cell">
-              <input autoFocus value={newFolderName} onChange={(e) => onFolderNameChange(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") onFolderCommit(); if (e.key === "Escape") onFolderCancel(); }}
-                onBlur={onFolderCommit} placeholder="Folder name…" aria-label="New folder name"
-                className="bg-gray-800 border border-gray-600 rounded px-2 py-1 text-sm text-white outline-none w-48" />
-            </span>
-          </div>
-        )}
-        {entries.length === 0 && !creatingFolder && groups.every(g => g.entries.length === 0) && (
+        {entries.length === 0 && groups.every(g => g.entries.length === 0) && (
           <div role="row"><span role="cell" className="block py-6 text-center text-gray-600 text-xs">Empty directory</span></div>
         )}
         {groups.map(group => {

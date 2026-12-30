@@ -535,3 +535,45 @@ test("a finished copy or conversion does not hold the dialog on a folder read th
     useFileStore.setState({ opProgress: null });
   }
 });
+
+test("New folder makes the folder exclusively in the folder on screen, re-reads it, and selects the new one", async () => {
+  const { useFileStore } = await load();
+  contents.set("/nf", [entry("/nf", "a.jpg")]);
+  await useFileStore.getState().navigateTo("/nf");
+  mkdirAnswer = { status: 200, body: { ok: true } };
+  const lists = listCount.get("/nf") ?? 0;
+  contents.set("/nf", [entry("/nf", "a.jpg"), entry("/nf", "Trip", true)]);
+  expect(await useFileStore.getState().createFolder("Trip")).toBeNull();
+  expect(posted.findLast(p => p.route === "/api/files/mkdir")?.body).toEqual({ path: "/nf/Trip", exclusive: true });
+  expect(listCount.get("/nf") ?? 0).toBeGreaterThan(lists);
+  expect(useFileStore.getState().entries.some(e => e.name === "Trip")).toBe(true);
+  expect([...useFileStore.getState().selectedPaths]).toEqual(["/nf/Trip"]);
+});
+
+test("New folder refused by the server says why and selects nothing", async () => {
+  const { useFileStore } = await load();
+  contents.set("/nf2", [entry("/nf2", "Trip", true)]);
+  await useFileStore.getState().navigateTo("/nf2");
+  useFileStore.setState({ selectedPaths: new Set() });
+  mkdirAnswer = { status: 409, body: { error: '"Trip" already exists' } };
+  try {
+    expect(await useFileStore.getState().createFolder("Trip")).toBe('"Trip" already exists');
+  } finally {
+    mkdirAnswer = { status: 200, body: { ok: true } };
+  }
+  expect(useFileStore.getState().selectedPaths.size).toBe(0);
+});
+
+test("New folder whose answer says nothing certain says so and re-reads the folder", async () => {
+  const { useFileStore } = await load();
+  contents.set("/nf3", []);
+  await useFileStore.getState().navigateTo("/nf3");
+  mkdirAnswer = { status: 502, body: { error: "Bad Gateway" } };
+  const lists = listCount.get("/nf3") ?? 0;
+  try {
+    expect(await useFileStore.getState().createFolder("Trip")).toContain("not known");
+  } finally {
+    mkdirAnswer = { status: 200, body: { ok: true } };
+  }
+  expect(listCount.get("/nf3") ?? 0).toBeGreaterThan(lists);
+});

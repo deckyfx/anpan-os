@@ -14,9 +14,8 @@ const DEFERRED_TILE = "[content-visibility:auto] [contain-intrinsic-size:auto_no
  * apply here too); the list's columns do not.
  */
 export function GridView(props: RowProps) {
-  const { entries, groups, options, collapsed, onToggleGroup, creatingFolder, newFolderName, selectedPaths, sharedPaths,
+  const { entries, groups, options, collapsed, onToggleGroup, selectedPaths, sharedPaths,
           clipboard, onRowClick, onRowOpen, onRowCtx,
-          onFolderNameChange, onFolderCommit, onFolderCancel,
           onToggleSelect } = props;
 
   const anySelected = selectedPaths.size > 0;
@@ -24,13 +23,7 @@ export function GridView(props: RowProps) {
 
   return (
     <div className="space-y-2">
-      {creatingFolder && (
-        <input autoFocus value={newFolderName} onChange={(e) => onFolderNameChange(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") onFolderCommit(); if (e.key === "Escape") onFolderCancel(); }}
-          onBlur={onFolderCommit} placeholder="Folder name…"
-          className="bg-gray-800 border border-gray-600 rounded px-2 py-1 text-sm text-white outline-none w-48" />
-      )}
-      {entries.length === 0 && !creatingFolder && groups.every(g => g.entries.length === 0) && (
+      {entries.length === 0 && groups.every(g => g.entries.length === 0) && (
         <p className="py-6 text-center text-gray-600 text-xs">Empty directory</p>
       )}
       {groups.map(group => {
