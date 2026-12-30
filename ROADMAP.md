@@ -1,5 +1,28 @@
 # Roadmap
 
+## v0.20.0 — 2026-12-30
+
+Files lets you choose its columns, sort and group however you like, select with a drag rectangle, and move files by dragging them onto a folder.
+
+### New features
+- **Sort by any column.** Click a column header to sort by it, and click again to reverse. Names start A to Z; sizes and dates start largest and newest first
+- **Resize and move columns.** Drag the line at a column's left edge to resize it, or its name to move it. Widths are kept, and a focused edge moves with the arrow keys
+- **More columns.** Created (where the disk records it), Permissions (rwxr-xr-x) and Owner (the user's name) can be turned on in Options → Fields
+- **Group entries** by kind, date modified, date created, size or first letter. Groups fold away and show how many they hold. Sorting and grouping work in the icons view too
+- **A larger options dialog** with General, Fields, Sort and Group tabs and a live preview of the folder you are in. Changes show as you make them; Cancel puts everything back. View settings are kept per browser; the start path stays on the server
+- **Select with a rectangle.** Drag from empty space or from an unselected file to draw a box; everything it touches is selected. Hold Ctrl or Shift to add to the selection, press Esc to undo it. The list scrolls by itself near its top and bottom edges. Mouse and pen only: on a touch screen a drag still scrolls
+- **Drag files to move them.** Drag a selection onto a folder, a part of the address bar, a bookmark or a drive. Every drop asks first, listing the items and the destination with its full path, with Move, Copy and Cancel. Hold Ctrl as you drop to make Copy the default
+- **New folder is a dialog.** It suggests "New folder" (or "New folder (2)"), checks the name as you type, and selects the new folder once it is made. A name taken in the meantime is refused rather than reused
+- **Confirmations list their items one per row,** each with its icon: Delete (in red, noting when a folder takes everything inside with it), Wrap in new folder and drag-and-drop
+
+### Bug fixes
+- **A size no longer wraps onto two lines** ("490.2 MB"), and large files show in GB and TB rather than thousands of MB
+- **Dates show the time for today and the year for earlier years,** so last June no longer reads as this June
+- **Shift+click and Select all follow the order on screen,** including the sort and groups, and skip folded groups. Nothing hidden stays selected
+- **A slow user-name lookup no longer holds up opening a folder:** it waits at most 2 seconds
+
+---
+
 ## v0.19.0 — 2026-12-28
 
 Files works like a desktop file manager: click to select, rename in a dialog or many at once, copy and move through a folder browser, a shorter context menu, and folders that open at once.
