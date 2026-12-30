@@ -336,8 +336,10 @@ function ListingHeader({ shown, columns, options, gridRow, hideNarrow, listRef, 
   const ariaSort = (key: SortKey) => (options.sort === key ? (options.dir === "asc" ? "ascending" : "descending") : undefined);
 
   return (
-    <div role="row" className={`${gridRow} text-left text-gray-600 text-xs uppercase tracking-wide pt-4 pb-2`}>
-      <span role="columnheader" className="pr-3">
+    // The cells, not the row, carry the padding: each is the header's full height, so a
+    // column's resize line can be as tall as the header.
+    <div role="row" className={`${gridRow} group/hdr !items-stretch text-left text-gray-600 text-xs uppercase tracking-wide`}>
+      <span role="columnheader" className="pr-3 pt-4 pb-2 flex items-center">
         <input
           ref={(el) => { if (el) el.indeterminate = someSelected && !allSelected; }}
           type="checkbox" checked={allSelected} onChange={onToggleSelectAll}
@@ -345,7 +347,7 @@ function ListingHeader({ shown, columns, options, gridRow, hideNarrow, listRef, 
           className="w-3.5 h-3.5 rounded accent-blue-500 cursor-pointer"
         />
       </span>
-      <span role="columnheader" aria-sort={ariaSort("name")} aria-label="Name" className="pr-4">
+      <span role="columnheader" aria-sort={ariaSort("name")} aria-label="Name" className="pr-4 pt-4 pb-2 flex items-center">
         {sortButton("name", "Name", false)}
       </span>
       {shown.map(c => {
@@ -356,7 +358,7 @@ function ListingHeader({ shown, columns, options, gridRow, hideNarrow, listRef, 
           <span key={c.key} role="columnheader" aria-label={info.label} aria-sort={info.sort ? ariaSort(info.sort) : undefined}
             onDragOver={(e) => onDragOver(e, c.key)} onDragLeave={() => setDropAt(d => (d?.key === c.key ? null : d))}
             onDrop={(e) => onDrop(e, c.key)}
-            className={`group/head relative flex items-center min-w-0 px-3 ${info.end ? "justify-end" : ""} ${moving === c.key ? "opacity-40" : ""} ${drop}${hideNarrow(c.key)}`}>
+            className={`group/head relative flex items-center min-w-0 px-3 pt-4 pb-2 ${info.end ? "justify-end" : ""} ${moving === c.key ? "opacity-40" : ""} ${drop}${hideNarrow(c.key)}`}>
             {editable && (
               // At the column's start: the column before gives up what this one takes, so the
               // edge stays under the pointer. Always faintly visible, so it can be found.
@@ -371,7 +373,9 @@ function ListingHeader({ shown, columns, options, gridRow, hideNarrow, listRef, 
                 <span aria-hidden="true" className={`absolute left-1/2 -translate-x-1/2 rounded-full transition-all ${
                   resizing === c.key
                     ? "top-0 bottom-0 w-1 bg-blue-500"
-                    : "top-1.5 bottom-1.5 w-0.5 bg-gray-700 group-hover:bg-gray-500 group-hover/edge:w-1 group-hover/edge:bg-blue-500 group-focus-visible/edge:w-1 group-focus-visible/edge:bg-blue-500"
+                    // Mid grey at rest, which shows in both themes (gray-700 is near white in
+                    // the light one); darker while the pointer is over the header; blue on its own.
+                    : "top-3 bottom-1.5 w-0.5 bg-gray-500 group-hover/hdr:bg-gray-400 group-hover/edge:w-1 group-hover/edge:bg-blue-500 group-focus-visible/edge:w-1 group-focus-visible/edge:bg-blue-500"
                 }`} />
               </span>
             )}
