@@ -61,7 +61,8 @@ export function FileBrowserConfigDialog({ open, onClose }: Props) {
     setStartPath(fileBrowserConfig.startPath);
     setTyped(false);
     setPersistLastPath(fileBrowserConfig.persistLastPath);
-    setPreviewView(fs.viewMode);
+    // The tab stays as it was; on Fields the preview is the list, whatever the view.
+    setPreviewView(tab === "fields" ? "list" : fs.viewMode);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opening
   }, [open]);
 

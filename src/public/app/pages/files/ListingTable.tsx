@@ -76,6 +76,16 @@ function isDefaultLayout(columns: readonly Column[]): boolean {
 /** In the default layout these hide below the `sm` width. */
 const NARROW_HIDDEN: ReadonlySet<ColumnKey> = new Set(["type", "modified"]);
 
+/**
+ * The grid templates: one from `sm` up, one below it. In the default layout the narrow one
+ * leaves out the columns that step aside; otherwise both are the same.
+ */
+function templates(columns: readonly Column[]): { wide: string; narrow: string } {
+  const wide = gridTemplate(columns, "var(--check)");
+  if (!isDefaultLayout(columns)) return { wide, narrow: wide };
+  return { wide, narrow: gridTemplate(columns.map(c => (NARROW_HIDDEN.has(c.key) ? { ...c, shown: false } : c)), "var(--check)") };
+}
+
 /** One cell's text. */
 function cellText(entry: FileEntry, key: ColumnKey): string {
   switch (key) {
@@ -109,8 +119,7 @@ export function ListingTable(props: ListingProps) {
   const columns  = options.columns;
   const shown    = shownColumns(columns);
   const narrow   = isDefaultLayout(columns);
-  const template = gridTemplate(columns, "var(--check)");
-  const narrowTemplate = narrow ? gridTemplate(columns.map(c => (NARROW_HIDDEN.has(c.key) ? { ...c, shown: false } : c)), "var(--check)") : template;
+  const { wide: template, narrow: narrowTemplate } = templates(columns);
   const hideNarrow = (key: ColumnKey) => (narrow && NARROW_HIDDEN.has(key) ? " hidden sm:block" : "");
   const rowPad   = options.rows === "compact" ? "py-1" : "py-2";
   const gridRow  = "grid grid-cols-[var(--cols-narrow)] sm:grid-cols-[var(--cols)] items-center";
@@ -247,8 +256,13 @@ function ListingHeader({ shown, columns, options, gridRow, hideNarrow, listRef, 
 
   /** Show `next` widths at once, without redrawing a row: the list reads them from a variable. */
   const preview = (next: Column[]) => {
-    listRef.current?.style.setProperty("--cols", gridTemplate(next, "var(--check)"));
-    if (!narrow) listRef.current?.style.setProperty("min-width", `calc(var(--check) + ${listMinWidth(next) / 16}rem)`);
+    const list = listRef.current;
+    if (!list) return;
+    // Both templates: below `sm` the rows read the narrow one.
+    const t = templates(next);
+    list.style.setProperty("--cols", t.wide);
+    list.style.setProperty("--cols-narrow", t.narrow);
+    if (!narrow) list.style.setProperty("min-width", `calc(var(--check) + ${listMinWidth(next) / 16}rem)`);
   };
 
   const onPointerDown = (e: React.PointerEvent, key: ColumnKey) => {

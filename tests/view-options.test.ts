@@ -202,6 +202,21 @@ describe("grouping", () => {
       .toEqual(["Folders", "Over 1 GB", "Up to 100 MB", "Under 1 MB"]);
   });
 
+  test("a size band includes the size it is named after", () => {
+    const MB = 1024 * 1024;
+    const list = [file("hundred.bin", 100 * MB, 0), file("gig.bin", 1024 * MB, 0), file("one.bin", MB, 0), file("small.bin", MB - 1, 0)];
+    const band = (name: string) => arrange(list, opts({ group: "size" }), NOW).find(g => g.entries.some(e => e.name === name))?.title;
+    expect(band("hundred.bin")).toBe("Up to 100 MB");
+    expect(band("gig.bin")).toBe("Up to 1 GB");
+    expect(band("one.bin")).toBe("Up to 100 MB");
+    expect(band("small.bin")).toBe("Under 1 MB");
+  });
+
+  test("a name starting with a letter outside the basic plane goes under that letter, not #", () => {
+    const groups = arrange([file("𐐀rchive.txt", 1, 0)], opts({ group: "letter" }), NOW);
+    expect(groups.map(g => g.title)).toEqual(["𐐀"]);
+  });
+
   test("by first letter, digits and symbols under #; Z to A turns them round", () => {
     const list = [file("beta", 1, 0), file("Alpha", 1, 0), file("2nd", 1, 0), file("_x", 1, 0), file("ébène", 1, 0)];
     expect(arrange(list, opts({ group: "letter", foldersFirst: false }), NOW).map(g => g.title)).toEqual(["#", "A", "B", "É"]);

@@ -322,11 +322,13 @@ function headingOf(entry: FileEntry, group: GroupBy, now: number): { title: stri
       return { title, rank: title === "Unknown" ? AGES.length : AGES.indexOf(title) };
     }
     case "size": {
-      const title = entry.isDir ? "Folders" : entry.size < MB ? "Under 1 MB" : entry.size < 100 * MB ? "Up to 100 MB" : entry.size < 1024 * MB ? "Up to 1 GB" : "Over 1 GB";
+      // "Up to" includes the size it names; "Under 1 MB" does not reach 1 MB.
+      const title = entry.isDir ? "Folders" : entry.size < MB ? "Under 1 MB" : entry.size <= 100 * MB ? "Up to 100 MB" : entry.size <= 1024 * MB ? "Up to 1 GB" : "Over 1 GB";
       return { title, rank: SIZES.indexOf(title) };
     }
     default: {
-      const first = entry.name.charAt(0).toLocaleUpperCase();
+      // The first code point, not the first UTF-16 unit: a letter outside the basic plane is two.
+      const first = (Array.from(entry.name)[0] ?? "").toLocaleUpperCase();
       // A letter of any script heads its own group; digits and symbols share "#", which leads.
       return /\p{L}/u.test(first) ? { title: first, rank: 1 } : { title: "#", rank: 0 };
     }
