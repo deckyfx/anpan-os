@@ -7,7 +7,7 @@ import { entryElement } from "./drag-events";
 const CONTROLS = "input, button, label, a, select, textarea, [role='columnheader'], [role='separator']";
 
 /** One press in the listing, from the press until the button is let go. */
-interface Session {
+export interface Session {
   pointerId: number;
   /** Where the press was, in the listing's content (scrolling moves the content, not this). */
   start: Point;
@@ -17,6 +17,8 @@ interface Session {
   add: boolean;
   /** The selection at the press. */
   base: ReadonlySet<string>;
+  /** The Shift+click anchor at the press: put back with `base` when the rectangle is cancelled. */
+  baseAnchor: string | null;
   /** Past the threshold: a rectangle is being drawn. */
   active: boolean;
   /** Escape was pressed: the selection is back as it was, and the release does nothing. */
@@ -62,17 +64,27 @@ function swallowNextClick(): void {
 export function useMarquee(scroller: React.RefObject<HTMLElement | null>, box: React.RefObject<HTMLElement | null>) {
   const session = useRef<Session | null>(null);
   useEffect(() => () => session.current?.stop(), []);
+  return useCallback((e: React.PointerEvent<HTMLElement>) => beginMarquee(e, scroller.current, box, session), [scroller, box]);
+}
 
-  return useCallback((e: React.PointerEvent<HTMLElement>) => {
+/** What beginMarquee reads of the press. */
+export type MarqueePress = Pick<PointerEvent, "pointerId" | "pointerType" | "button" | "clientX" | "clientY" | "ctrlKey" | "metaKey" | "shiftKey" | "target">;
+
+/**
+ * One press in the listing `el`: if a rectangle may start there, follow the pointer until it
+ * is let go (see useMarquee). `session` holds the press being followed, so a new one ends it.
+ * Apart from the hook so the release, Escape and cancel paths can be tested without React.
+ */
+export function beginMarquee(e: MarqueePress, el: HTMLElement | null, box: { readonly current: HTMLElement | null }, session: { current: Session | null }): void {
+  {
     // A press never let go of where this could see it (the window lost focus meanwhile) is over.
     session.current?.stop();
-    const el = scroller.current;
     if (!el || !(e.target instanceof Element)) return;
     // A press on the scrollbar is no press on the content.
     const r = el.getBoundingClientRect();
     if (e.clientX - r.left >= el.clientLeft + el.clientWidth || e.clientY - r.top >= el.clientTop + el.clientHeight) return;
     const row = entryElement(e.target);
-    const { selectedPaths } = useFileStore.getState();
+    const { selectedPaths, selectionAnchor } = useFileStore.getState();
     const may = marqueeMayStart({
       pointerType: e.pointerType,
       button: e.button,
@@ -87,6 +99,7 @@ export function useMarquee(scroller: React.RefObject<HTMLElement | null>, box: R
       client: { x: e.clientX, y: e.clientY },
       add: e.ctrlKey || e.metaKey || e.shiftKey,
       base: selectedPaths,
+      baseAnchor: selectionAnchor,
       active: false,
       cancelled: false,
       dirty: true,
@@ -152,23 +165,40 @@ export function useMarquee(scroller: React.RefObject<HTMLElement | null>, box: R
       try { el.setPointerCapture(s.pointerId); } catch { /* the pointer is already gone */ }
       s.frame = requestAnimationFrame(tick);
     };
+    /** Put the selection, and the anchor a Shift+click extends from, back as they were at the press. */
+    const restore = () => {
+      s.cancelled = true;
+      if (box.current) box.current.hidden = true;
+      useFileStore.setState({ selectedPaths: new Set(s.base), selectionAnchor: s.baseAnchor });
+    };
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== s.pointerId) return;
+      if (s.active && !s.cancelled) {
+        // Where the button was let go is where the rectangle ends, even when no frame has run
+        // since the last move: the update waiting for that frame is cancelled with the session.
+        s.client = { x: ev.clientX, y: ev.clientY };
+        s.add = ev.ctrlKey || ev.metaKey || ev.shiftKey;
+        update();
+      }
       if (s.active) swallowNextClick();
+      s.stop();
+    };
+    /** The browser took the pointer over (a scroll, a system gesture): the rectangle is undone. */
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId !== s.pointerId) return;
+      if (s.active && !s.cancelled) restore();
       s.stop();
     };
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape" || !s.active || s.cancelled) return;
       ev.preventDefault();
-      s.cancelled = true;
-      if (box.current) box.current.hidden = true;
-      useFileStore.setState({ selectedPaths: new Set(s.base) });
+      restore();
     };
 
     s.stop = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("keydown", onKey, { capture: true });
       cancelAnimationFrame(s.frame);
       if (box.current) box.current.hidden = true;
@@ -179,7 +209,7 @@ export function useMarquee(scroller: React.RefObject<HTMLElement | null>, box: R
     session.current = s;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
     window.addEventListener("keydown", onKey, { capture: true });
-  }, [scroller, box]);
+  }
 }
