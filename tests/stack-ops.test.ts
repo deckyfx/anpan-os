@@ -5,7 +5,7 @@
  * .env, the stack's row) must exist before `docker compose up`, and a check that fails must
  * leave things as they were.
  */
-import { test, expect, describe, afterEach, afterAll, beforeEach, spyOn } from "bun:test";
+import { test, expect, describe, afterEach, afterAll, beforeEach, spyOn, setDefaultTimeout } from "bun:test";
 import { join } from "node:path";
 import { rename, rm, stat, readdir } from "node:fs/promises";
 import { JobManager, processRunner, type JobContext, type JobSummary } from "../src/lib/jobs";
@@ -77,12 +77,19 @@ beforeEach(() => {
   spies.push(spyOn(portProvider, "listeners").mockResolvedValue([]));
 });
 
+// Each env file worker is a process of its own: about half a second to start on CI's Intel
+// Mac runner, and a redeploy test starts several. Bun's 5 s default was set by faster machines.
+setDefaultTimeout(30_000);
+
 const manager = new JobManager();
+
+/** How long a job is waited for: by the clock, so a slow machine is not cut off by a count. */
+const JOB_WAIT_MS = 20_000;
 
 async function runJob(body: (ctx: JobContext) => Promise<void>): Promise<{ job: JobSummary; log: string[] }> {
   const started = manager.start({ kind: "install", title: "test" }, body);
   if (!started.ok) throw new Error("not started");
-  for (let i = 0; i < 400; i++) {
+  for (const deadline = Date.now() + JOB_WAIT_MS; Date.now() < deadline;) {
     const got = manager.get(started.job.id)!;
     if (got.job.status !== "running") return { job: got.job, log: got.log };
     await Bun.sleep(5);
@@ -293,7 +300,7 @@ describe("install", () => {
     const started = manager.start({ kind: "install", title: "test" }, ctx => runDeploy(ctx, "install", { name, compose: COMPOSE }));
     if (!started.ok) throw new Error("not started");
     cancel = () => manager.cancel(started.job.id);
-    for (let i = 0; i < 400 && manager.get(started.job.id)!.job.status === "running"; i++) await Bun.sleep(5);
+    for (const deadline = Date.now() + JOB_WAIT_MS; Date.now() < deadline && manager.get(started.job.id)!.job.status === "running";) await Bun.sleep(5);
     expect(manager.get(started.job.id)!.job.status).toBe("cancelled");
     expect(ran.some(c => c.includes(" up") || c.includes(" down"))).toBe(false);
     expect(await exists(stackDir(name))).toBe(false);

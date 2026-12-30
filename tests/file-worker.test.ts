@@ -1,4 +1,4 @@
-import { test, expect, describe, beforeEach, afterEach, spyOn } from "bun:test";
+import { test, expect, describe, beforeEach, afterEach, spyOn, setDefaultTimeout } from "bun:test";
 import { chmodSync, chownSync, existsSync, realpathSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -14,6 +14,10 @@ import {
 } from "../src/lib/file-worker/as-owner";
 import { MAX_LINE_BYTES, parseHello, parseWorkerMessage, readLines, type Identity, type WorkerRequest } from "../src/lib/file-worker/protocol";
 import { makeZip } from "./archive-fixtures";
+
+// Each worker is a process of its own: about half a second to start on CI's Intel Mac runner,
+// and some tests here start six or seven. Bun's 5 s default was set by faster machines.
+setDefaultTimeout(30_000);
 
 /**
  * The file worker: the same binary in --file-worker mode, run as a folder's owner so the
