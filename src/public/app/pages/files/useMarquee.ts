@@ -46,9 +46,11 @@ function toClient(el: HTMLElement, b: Box): Box {
 /** Swallow the click that follows a drawn rectangle: it is no click on a row or on empty space. */
 function swallowNextClick(): void {
   const swallow = (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); };
-  window.addEventListener("click", swallow, { capture: true, once: true });
+  // The window the listener went on, not whatever `window` is when the timer runs.
+  const win = window;
+  win.addEventListener("click", swallow, { capture: true, once: true });
   // The click, if one comes, is dispatched with the release; one that does not come is not waited for.
-  setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
+  setTimeout(() => win.removeEventListener("click", swallow, { capture: true }), 0);
 }
 
 /**

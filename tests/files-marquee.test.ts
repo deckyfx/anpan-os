@@ -1,4 +1,4 @@
-import { test, expect, beforeAll, afterAll, beforeEach } from "bun:test";
+import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 
 /**
  * The rectangle selection's press, release, Escape and cancel, driven without a browser: a
@@ -41,13 +41,19 @@ beforeAll(() => {
   });
 });
 
+/** Let the timers a release schedules (swallowNextClick's clean-up, which uses `window`) run. */
+const drainTimers = () => new Promise<void>(resolve => setTimeout(resolve, 5));
+
 afterAll(async () => {
+  // While the fake window is still installed: a timer left over would find no window after.
+  await drainTimers();
   Object.assign(globalThis, saved);
   const { useFileStore } = await import("../src/public/app/stores/fileStore");
   useFileStore.setState(useFileStore.getInitialState(), true);
 });
 
 beforeEach(() => { frames = []; });
+afterEach(drainTimers);
 
 /** A pointer event through the fake window. */
 function send(type: string, x: number, y: number, keys: Partial<Record<"ctrlKey" | "shiftKey" | "metaKey", boolean>> = {}) {
@@ -107,4 +113,21 @@ test("a press that does not move past the threshold selects nothing: it stays a 
   send("pointermove", 402, 46);
   send("pointerup", 402, 46);
   expect([...useFileStore.getState().selectedPaths]).toEqual(["/d/a"]);
+});
+
+test("the clean-up after a rectangle does not need `window` to still be there when it runs", async () => {
+  const { useFileStore } = await import("../src/public/app/stores/fileStore");
+  useFileStore.setState({ selectedPaths: new Set(), selectionAnchor: null });
+  await press(400, 45);
+  send("pointermove", 420, 75);
+  send("pointerup", 420, 75);
+  // The page going away (or a test restoring its globals) before the timer runs.
+  const fake = globalThis.window;
+  Object.assign(globalThis, { window: undefined });
+  try {
+    await new Promise<void>(resolve => setTimeout(resolve, 5));
+  } finally {
+    Object.assign(globalThis, { window: fake });
+  }
+  expect(useFileStore.getState().selectedPaths.size).toBe(2);
 });
