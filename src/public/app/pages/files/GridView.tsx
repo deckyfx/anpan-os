@@ -1,4 +1,5 @@
 import { FileIcon } from "./FileIcon";
+import { DROP_OVER_CLASS } from "./drag-events";
 import { GroupHeading, type RowProps } from "./ListingTable";
 import type { FileEntry } from "./types";
 
@@ -39,7 +40,10 @@ export function GridView(props: RowProps) {
           const isCut = clipboard?.op === "cut" && clipboard.paths.includes(entry.path);
           return (
             <div key={entry.path}
-              data-entry
+              // The path, for the rectangle selection and the drag, which find tiles by it.
+              data-entry={entry.path}
+              // A selected tile drags the selection; a press on any other draws a rectangle.
+              draggable={isSelected}
               onClick={(e) => onRowClick(e, entry)}
               onDoubleClick={() => onRowOpen(entry)}
               // Enter on the row (from its checkbox, the one part of it the keyboard reaches) opens it.
@@ -47,7 +51,7 @@ export function GridView(props: RowProps) {
               onContextMenu={(e) => onRowCtx(e, entry)}
               className={`relative group flex flex-col items-center gap-2 p-3 rounded-xl cursor-pointer transition-colors select-none ${
                 isSelected ? "bg-blue-950 hover:bg-blue-900" : "hover:bg-gray-800"
-              } ${isCut ? "opacity-40" : ""} ${i >= DEFER_TILES_FROM ? DEFERRED_TILE : ""}`}
+              } ${isCut ? "opacity-40" : ""} ${entry.isDir ? DROP_OVER_CLASS : ""} ${i >= DEFER_TILES_FROM ? DEFERRED_TILE : ""}`}
             >
               <input type="checkbox" checked={isSelected}
                 onChange={() => onToggleSelect(entry.path)}
