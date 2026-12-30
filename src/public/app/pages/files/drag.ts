@@ -121,11 +121,12 @@ export function baseName(path: string): string {
 }
 
 /**
- * The dragged entries' names for one line of the confirmation: "a.mp4", "a.mp4 and b.srt",
- * then "a.mp4, b.srt and 3 more".
+ * The dragged entries the confirmation lists one per row, and how many more it only counts.
+ * All of them when they fit in `limit` rows; otherwise one row fewer, so the last row can say
+ * "+ N more" (never "+ 1 more" where that one name would have fitted).
  */
-export function namesSummary(names: readonly string[], shown = 2): string {
-  if (names.length <= 1) return names[0] ?? "";
-  if (names.length <= shown) return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  return `${names.slice(0, shown).join(", ")} and ${names.length - shown} more`;
+export function listedEntries<T>(items: readonly T[], limit = 3): { listed: T[]; more: number } {
+  if (items.length <= limit) return { listed: [...items], more: 0 };
+  const listed = items.slice(0, Math.max(1, limit - 1));
+  return { listed, more: items.length - listed.length };
 }

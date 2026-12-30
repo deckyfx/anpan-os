@@ -1,8 +1,11 @@
 import { Dialog } from "../../components/Dialog";
 import { useEntryDragStore, type PendingDrop } from "../../stores/entryDragStore";
 import { useFileStore } from "../../stores/fileStore";
-import { baseName, namesSummary } from "./drag";
+import { ArrowDown, Folder } from "lucide-react";
+import { baseName, listedEntries } from "./drag";
+import { FileIcon } from "./FileIcon";
 import { itemCount } from "./helpers";
+import type { FileEntry } from "./types";
 
 const CANCEL    = "px-4 py-2 rounded-lg text-sm text-gray-400 hover:text-white transition-colors min-h-11 sm:min-h-0";
 const PRIMARY   = "px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors min-h-11 sm:min-h-0";
@@ -39,7 +42,11 @@ export function DropConfirmDialog({ drop, onClose, onConfirm }: {
   onClose: () => void;
   onConfirm: (op: "copy" | "move") => void;
 }) {
-  const names = drop.paths.map(baseName);
+  // The entries as listed now, for their icons; a name alone where one has gone meanwhile.
+  const entries = useFileStore(s => s.entries);
+  const byPath = new Map(entries.map(e => [e.path, e]));
+  const items = drop.paths.map(path => byPath.get(path) ?? ({ name: baseName(path), path, isDir: false, ext: "" } as FileEntry));
+  const { listed, more } = listedEntries(items);
   const folder = baseName(drop.destination);
   return (
     <Dialog
@@ -55,11 +62,29 @@ export function DropConfirmDialog({ drop, onClose, onConfirm }: {
         </>
       }
     >
-      <p className="text-sm text-gray-300 break-words">
-        <span className="text-white font-medium">{namesSummary(names)}</span>
-        {" "}to the folder <span className="text-white font-medium">“{folder}”</span>
+      {/* One row per name, each with its icon, so where one name ends and the next starts is
+          plain; what is only counted is set apart in a quieter line. */}
+      <ul aria-label="Items" className="rounded-lg border border-gray-700 divide-y divide-gray-800 overflow-hidden">
+        {listed.map(item => (
+          <li key={item.path} className="flex items-center gap-2.5 px-3 py-2 bg-gray-800/40">
+            <FileIcon entry={item} />
+            <span className="min-w-0 text-sm font-medium text-gray-100 break-words">{item.name}</span>
+          </li>
+        ))}
+        {more > 0 && (
+          <li className="px-3 py-2 text-xs text-gray-500">+ {itemCount(more)} more</li>
+        )}
+      </ul>
+      <p className="flex items-center gap-1.5 my-2 pl-3 text-xs text-gray-500">
+        <ArrowDown size={13} aria-hidden="true" /> into
       </p>
-      <p className="mt-1.5 text-xs text-gray-500 font-mono break-all">{drop.destination}</p>
+      <div className="flex items-start gap-2.5 rounded-lg border border-blue-500/50 bg-blue-950/40 px-3 py-2">
+        <Folder size={16} className="text-blue-400 shrink-0 mt-0.5" aria-hidden="true" />
+        <span className="min-w-0">
+          <span className="block text-sm font-semibold text-gray-100 break-words">{folder}</span>
+          <span className="block text-xs text-gray-500 font-mono break-all">{drop.destination}</span>
+        </span>
+      </div>
     </Dialog>
   );
 }

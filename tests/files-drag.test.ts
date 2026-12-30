@@ -1,6 +1,6 @@
 import { test, expect, describe, beforeEach } from "bun:test";
 import {
-  autoScrollStep, baseName, boxFrom, copyModifier, dropTargetProblem, marqueeMayStart, namesSummary,
+  autoScrollStep, baseName, boxFrom, copyModifier, dropTargetProblem, marqueeMayStart, listedEntries,
   pastThreshold, rectSelection, sameSelection, touches, type Box, type PressTarget,
 } from "../src/public/app/pages/files/drag";
 import { useEntryDragStore } from "../src/public/app/stores/entryDragStore";
@@ -204,13 +204,12 @@ describe("the confirmation's words", () => {
     expect(baseName("/mnt")).toBe("mnt");
   });
 
-  test("namesSummary names one or two, then counts the rest", () => {
-    expect(namesSummary([])).toBe("");
-    expect(namesSummary(["a.mp4"])).toBe("a.mp4");
-    expect(namesSummary(["a.mp4", "b.srt"])).toBe("a.mp4 and b.srt");
-    expect(namesSummary(["a.mp4", "b.srt", "c.nfo"])).toBe("a.mp4, b.srt and 1 more");
-    expect(namesSummary(["a", "b", "c", "d", "e"])).toBe("a, b and 3 more");
-    expect(namesSummary(["a", "b", "c"], 3)).toBe("a, b and c");
+  test("listedEntries lists all that fit, or one row fewer and counts the rest", () => {
+    expect(listedEntries([])).toEqual({ listed: [], more: 0 });
+    expect(listedEntries(["a", "b", "c"])).toEqual({ listed: ["a", "b", "c"], more: 0 });
+    expect(listedEntries(["a", "b", "c", "d"])).toEqual({ listed: ["a", "b"], more: 2 });
+    expect(listedEntries(["a", "b", "c", "d", "e", "f", "g"])).toEqual({ listed: ["a", "b"], more: 5 });
+    expect(listedEntries(["a", "b"], 1)).toEqual({ listed: ["a"], more: 1 });
   });
 });
 
