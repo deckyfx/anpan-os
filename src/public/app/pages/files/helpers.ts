@@ -76,8 +76,8 @@ export function itemCount(n: number): string {
   return `${n} item${n === 1 ? "" : "s"}`;
 }
 
-/** Up to `max` names to list in a confirmation, and how many are left out ("and N more"). */
-export function summarizeNames(names: readonly string[], max = 8): { shown: string[]; more: number } {
+/** Up to `max` names (or entries) to list in a confirmation, and how many are left out ("+ N more"). */
+export function summarizeNames<T>(names: readonly T[], max = 8): { shown: T[]; more: number } {
   // One over the limit lists them all: "and 1 more" saves no space.
   if (names.length <= max + 1) return { shown: [...names], more: 0 };
   return { shown: names.slice(0, max), more: names.length - max };

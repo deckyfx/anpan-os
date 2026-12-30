@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Bookmark, BookmarkPlus, Check, Pencil, Trash2, X } from "lucide-react";
 import { bookmarkLabel, useFileStore } from "../../stores/fileStore";
+import { DROP_OVER_CLASS, entryDropHandlers } from "./drag-events";
 
 const cardClass  = "bg-gray-900 border border-gray-800 rounded-xl p-4 space-y-2";
 const labelClass = "text-[10px] font-semibold text-gray-600 uppercase tracking-widest";
@@ -218,9 +219,11 @@ export function BookmarksPanel({ currentPath, onOpen, editable = true }: {
                   type="button"
                   data-bookmark={bm.path}
                   onClick={() => open(bm.path)}
+                  // Entries dragged from the listing can be dropped on a bookmark.
+                  {...entryDropHandlers(bm.path)}
                   title={`Open ${bm.path}`}
                   aria-current={active ? "location" : undefined}
-                  className="flex-1 min-w-0 flex items-center gap-1.5 px-2 py-1.5 text-left text-xs outline-none focus-visible:ring-1 focus-visible:ring-blue-500 rounded-lg pointer-coarse:min-h-11"
+                  className={`flex-1 min-w-0 flex items-center gap-1.5 px-2 py-1.5 text-left text-xs outline-none focus-visible:ring-1 focus-visible:ring-blue-500 rounded-lg pointer-coarse:min-h-11 ${DROP_OVER_CLASS}`}
                 >
                   <Bookmark size={12} aria-hidden="true"
                     className={`shrink-0 ${active ? "text-amber-400" : "text-gray-500"}`}

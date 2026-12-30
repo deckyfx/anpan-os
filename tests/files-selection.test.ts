@@ -58,6 +58,10 @@ describe("naming what an action applies to", () => {
     expect(summarizeNames(names, 8)).toEqual({ shown: names.slice(0, 8), more: 4 });
     expect(summarizeNames(names.slice(0, 9), 8)).toEqual({ shown: names.slice(0, 9), more: 0 });
     expect(summarizeNames(["a", "b"])).toEqual({ shown: ["a", "b"], more: 0 });
+    // Entries as well as names; the drop confirmation lists two and counts the rest.
+    const entries = ["a", "b", "c", "d"].map(name => ({ name }));
+    expect(summarizeNames(entries, 2)).toEqual({ shown: entries.slice(0, 2), more: 2 });
+    expect(summarizeNames(entries.slice(0, 3), 2)).toEqual({ shown: entries.slice(0, 3), more: 0 });
   });
 });
 

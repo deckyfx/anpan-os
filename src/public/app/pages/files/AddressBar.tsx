@@ -3,6 +3,7 @@ import { ChevronRight, ChevronsLeft, Pencil, X } from "lucide-react";
 import { AnchoredMenu } from "../../components/AnchoredMenu";
 import { isTextEntry, overlayOpen } from "../../lib/keyboard";
 import { firstVisibleCrumb, pathCrumbs, submittedPath, type Crumb } from "./breadcrumbs";
+import { DROP_OVER_CLASS, entryDropHandlers } from "./drag-events";
 
 interface AddressBarProps {
   /** The folder on screen. */
@@ -304,8 +305,9 @@ export function AddressBar({ currentPath, root, onNavigate, navError, readNavErr
 }
 
 /**
- * One breadcrumb, its separator before it. A folder that can be opened is a button; the
- * current folder (`aria-current="page"`) and folders above the root are plain text.
+ * One breadcrumb, its separator before it. A folder that can be opened is a button, which
+ * also takes entries dragged from the listing; the current folder (`aria-current="page"`)
+ * and folders above the root are plain text.
  * `measuring` renders the same box without anything interactive, for the invisible copy.
  */
 function CrumbItem({ crumb, separated, onOpen, measuring = false }: {
@@ -320,8 +322,9 @@ function CrumbItem({ crumb, separated, onOpen, measuring = false }: {
       <button
         type="button"
         onClick={() => onOpen?.(crumb.path)}
+        {...entryDropHandlers(crumb.path)}
         title={crumb.path}
-        className={`${box} text-gray-300 hover:text-white hover:bg-gray-800 transition-colors cursor-pointer`}
+        className={`${box} text-gray-300 hover:text-white hover:bg-gray-800 transition-colors cursor-pointer ${DROP_OVER_CLASS}`}
       >
         {crumb.name}
       </button>

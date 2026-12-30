@@ -14,7 +14,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Dialog }        from "../components/Dialog";
 import { SidePanel, useSidePanel } from "../components/SidePanel";
 import type { FileEntry } from "./files/types";
-import { clickIntent, contextTargets, copyPathText, formatSize, itemCount, parentPath, selectionWithContextEntry, summarizeNames, transferProblem, type CopyPathKind } from "./files/helpers";
+import { clickIntent, contextTargets, copyPathText, formatSize, itemCount, parentPath, selectionWithContextEntry, transferProblem, type CopyPathKind } from "./files/helpers";
 import { AddressBar }    from "./files/AddressBar";
 import { isWithinRoot }  from "./files/breadcrumbs";
 import { JobView }       from "../components/JobView";
@@ -41,6 +41,10 @@ import { RenameDialogs }   from "./files/RenameDialogs";
 import { WrapFolderDialogs } from "./files/WrapFolderDialog";
 import { NewFolderDialogs } from "./files/NewFolderDialog";
 import { FolderSize } from "./files/FolderSize";
+import { DropConfirmDialogs } from "./files/DropConfirmDialog";
+import { EntryList } from "./files/EntryList";
+import { endEntryDrag, entryElement, listingDropHandlers, startEntryDrag } from "./files/drag-events";
+import { useMarquee } from "./files/useMarquee";
 import { isTextEntry, overlayOpen } from "../lib/keyboard";
 
 /**
@@ -168,6 +172,11 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
   const fileInputRef       = useRef<HTMLInputElement>(null);
   const bookmarkPopoverRef = useRef<HTMLDivElement>(null);
   const listingRef         = useRef<HTMLElement>(null);
+  /** The rectangle drawn while selecting with the mouse (see useMarquee). */
+  const marqueeRef         = useRef<HTMLDivElement>(null);
+  const startMarquee       = useMarquee(listingRef, marqueeRef);
+  /** What pressed in the listing last: a drag that a touch started is cancelled, as touch scrolls. */
+  const lastPointerType    = useRef("");
 
   // The listing scrolls on its own now, not with the window: a new folder starts at its top
   // instead of at the scroll position the previous one was left at.
@@ -388,6 +397,29 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
       useFileStore.setState({ selectedPaths: new Set([...selected].filter(p => shown.has(p))) });
     }
   }, [onScreen]);
+
+  // A folder row or tile takes dropped entries: looked up by path among those on screen.
+  const listingDrop = useMemo(() => {
+    const byPath = new Map(onScreen.map(e => [e.path, e]));
+    return listingDropHandlers(path => byPath.get(path));
+  }, [onScreen]);
+
+  /**
+   * A drag starting on a selected row or tile takes the whole selection, as shown on screen.
+   * Other drags here (a column header being moved) are not entries and are left alone.
+   */
+  const handleListingDragStart = (e: React.DragEvent) => {
+    const row = entryElement(e.target);
+    if (!row) return;
+    const { selectedPaths: selected } = useFileStore.getState();
+    const paths = onScreen.filter(entry => selected.has(entry.path)).map(entry => entry.path);
+    if (lastPointerType.current === "touch" || !paths.includes(row.dataset.entry ?? "")) {
+      e.preventDefault();
+      return;
+    }
+    startEntryDrag(e, paths);
+  };
+
   const sharedRowProps = {
     entries: onScreen, groups, options: viewOptions, collapsed, onToggleGroup: toggleGroup,
     selectedPaths,
@@ -595,6 +627,10 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
           // through the gap. The header's own padding keeps the same space before scrolling.
           className={`wp-surface flex-1 min-w-0 px-3 sm:px-5 pb-4 overflow-auto ${viewMode === "list" && !loadingDir ? "" : "pt-4"}`}
           onContextMenu={(e) => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, entry: null }); }}
+          onPointerDown={(e) => { lastPointerType.current = e.pointerType; startMarquee(e); }}
+          onDragStart={handleListingDragStart}
+          onDragEnd={endEntryDrag}
+          {...listingDrop}
           // A click on the listing's empty space (not an entry, nor a control) clears the selection.
           onClick={(e) => {
             if (!(e.target instanceof Element) || e.target.closest("[data-entry], input, button, label")) return;
@@ -644,19 +680,12 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
       {/* Delete confirm */}
       {/* Several entries are listed by name: the menu was opened on one of them, and the
           dialog must not read as if only that one goes. */}
-      <ConfirmDialog open={deleteTargets.length > 0} title={deleteTargets.length === 1 ? "Delete" : `Delete ${itemCount(deleteTargets.length)}`}
-        message={deleteTargets.length === 1
-          ? `Delete "${deleteTargets[0]?.name}"? This cannot be undone.`
-          : `Delete these ${itemCount(deleteTargets.length)}? This cannot be undone.`}
-        details={deleteTargets.length > 1 && (() => {
-          const { shown, more } = summarizeNames(deleteTargets.map(t => t.name));
-          return (
-            <ul className="mt-3 max-h-48 overflow-y-auto text-sm text-gray-200 font-mono space-y-0.5 break-all">
-              {shown.map(n => <li key={n}>{n}</li>)}
-              {more > 0 && <li className="text-gray-500 font-sans">and {more} more</li>}
-            </ul>
-          );
-        })()}
+      <ConfirmDialog open={deleteTargets.length > 0}
+        title={deleteTargets.length === 1 ? `Delete “${deleteTargets[0]?.name}”?` : `Delete ${itemCount(deleteTargets.length)}?`}
+        message="This cannot be undone."
+        details={deleteTargets.length > 0 && (
+          <div className="mt-3"><EntryList entries={deleteTargets} max={6} danger label="To delete" /></div>
+        )}
         confirmLabel={deleteTargets.length === 1 ? "Delete" : `Delete ${itemCount(deleteTargets.length)}`}
         danger onConfirm={confirmDelete} onCancel={() => setDeleteTargets([])} />
 
@@ -744,6 +773,13 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
       <RenameDialogs />
       <WrapFolderDialogs />
       <NewFolderDialogs />
+      <DropConfirmDialogs />
+
+      {/* The rectangle of a mouse selection: fixed, so it is drawn in screen coordinates
+          whatever the listing's scroll, and outside the listing, whose backdrop blur (under a
+          wallpaper) would make it the containing block of anything fixed inside it. */}
+      <div ref={marqueeRef} hidden aria-hidden="true"
+        className="fixed z-20 pointer-events-none rounded-sm border border-blue-400 bg-blue-500/15" />
 
       <UploadProgressDialog />
       <OperationProgressDialog />

@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown } from "lucide-react";
 import { FileIcon } from "./FileIcon";
+import { DROP_OVER_CLASS } from "./drag-events";
 import { formatSize, formatDate } from "./helpers";
 import type { FileEntry } from "./types";
 import {
@@ -160,7 +161,10 @@ export function ListingTable(props: ListingProps) {
                   <div key={entry.path}
                     role="row"
                     aria-selected={isSelected}
-                    data-entry
+                    // The path, for the rectangle selection and the drag, which find rows by it.
+                    data-entry={entry.path}
+                    // A selected row drags the selection; a press on any other draws a rectangle.
+                    draggable={isSelected}
                     onClick={(e) => onRowClick(e, entry)}
                     onDoubleClick={() => onRowOpen(entry)}
                     // Enter on the row (from its checkbox, the one part of it the keyboard reaches) opens it.
@@ -168,7 +172,7 @@ export function ListingTable(props: ListingProps) {
                     onContextMenu={(e) => onRowCtx(e, entry)}
                     className={`${gridRow} group border-t border-gray-900 transition-colors cursor-pointer select-none ${
                       isSelected ? "bg-blue-950 hover:bg-blue-900" : "hover:bg-gray-900"
-                    } ${isCut ? "opacity-40" : ""} ${i >= DEFER_ROWS_FROM ? DEFERRED_ROW[options.rows] : ""}`}
+                    } ${isCut ? "opacity-40" : ""} ${entry.isDir ? DROP_OVER_CLASS : ""} ${i >= DEFER_ROWS_FROM ? DEFERRED_ROW[options.rows] : ""}`}
                   >
                     {/* The whole cell toggles the checkbox: on a touch screen, where a tap on the row
                         opens it, this is how an entry is selected, and the checkbox alone is small. */}

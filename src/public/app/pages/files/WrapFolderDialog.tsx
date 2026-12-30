@@ -4,6 +4,7 @@ import { useFileStore, wrapCancelledMessage } from "../../stores/fileStore";
 import { useToastStore } from "../../stores/toastStore";
 import { renameFolderNames } from "./batch-rename";
 import { itemCount } from "./helpers";
+import { EntryList } from "./EntryList";
 import { folderNameProblem, suggestFolderName } from "./wrap-folder";
 import type { FileEntry } from "./types";
 
@@ -99,9 +100,10 @@ export function WrapFolderDialog({ entries, folderNames, onClose }: { entries: F
           className={INPUT}
         />
         <p id={problemId} aria-live="polite" className="mt-1.5 min-h-4 text-xs text-red-400">{problem ?? ""}</p>
-        <p className="text-xs text-gray-500">
-          {entries.length === 1 ? "It is moved into the new folder." : `The ${itemCount(entries.length)} are moved into the new folder.`}
+        <p className="text-xs text-gray-500 mb-2">
+          {entries.length === 1 ? "Moved into the new folder:" : `These ${itemCount(entries.length)} are moved into the new folder:`}
         </p>
+        <EntryList entries={entries} max={4} label="To move" />
       </form>
     </Dialog>
   );

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { HardDrive, Usb, RefreshCw, Lock } from "lucide-react";
 import { api } from "../../lib/api";
 import { useFileStore } from "../../stores/fileStore";
+import { DROP_OVER_CLASS, entryDropHandlers } from "./drag-events";
 
 /** One drive or partition as /api/system/drives reports it. */
 interface Drive {
@@ -125,6 +126,8 @@ export function DrivesPanel({ currentPath, onOpen }: {
             <button
               key={d.device}
               onClick={() => { if (d.browsable && d.mount) open(d.mount); }}
+              // Entries dragged from the listing can be dropped on a drive that can be opened.
+              {...(d.browsable && d.mount ? entryDropHandlers(d.mount) : {})}
               disabled={!d.browsable}
               // The reason is on the element itself, so an unmounted drive explains
               // why it cannot be opened rather than looking broken.
@@ -134,7 +137,7 @@ export function DrivesPanel({ currentPath, onOpen }: {
                   ? "bg-violet-500/10 border-violet-500/30"
                   : d.browsable
                     ? "border-transparent hover:bg-gray-800 cursor-pointer"
-                    : "border-transparent opacity-50 cursor-not-allowed"}`}
+                    : "border-transparent opacity-50 cursor-not-allowed"} ${DROP_OVER_CLASS}`}
             >
               <div className="flex items-center gap-1.5 text-xs">
                 {d.removable
