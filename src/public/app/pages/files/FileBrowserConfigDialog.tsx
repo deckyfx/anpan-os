@@ -29,7 +29,7 @@ const TABS: { id: TabId; label: string; scope?: string }[] = [
 const PREVIEW_ENTRIES = 40;
 
 /** What the dialog changes live, kept from when it opened so Cancel can put it back. */
-interface Snapshot { options: ViewOptions; viewMode: ViewMode; showHidden: boolean }
+interface Snapshot { options: ViewOptions; collapsed: ReadonlySet<string>; viewMode: ViewMode; showHidden: boolean }
 
 /**
  * The file browser's options: where it starts (kept on the server), and how this browser shows
@@ -57,7 +57,8 @@ export function FileBrowserConfigDialog({ open, onClose }: Props) {
   useEffect(() => {
     if (!open) return;
     const fs = useFileStore.getState();
-    snapshot.current = { options: useViewOptionsStore.getState().options, viewMode: fs.viewMode, showHidden: fs.showHidden };
+    const vs = useViewOptionsStore.getState();
+    snapshot.current = { options: vs.options, collapsed: vs.collapsed, viewMode: fs.viewMode, showHidden: fs.showHidden };
     setStartPath(fileBrowserConfig.startPath);
     setTyped(false);
     setPersistLastPath(fileBrowserConfig.persistLastPath);
@@ -71,6 +72,8 @@ export function FileBrowserConfigDialog({ open, onClose }: Props) {
     const was = snapshot.current;
     if (was) {
       replace(was.options);
+      // Another grouping unfolds every heading: the folded ones come back with the grouping.
+      useViewOptionsStore.setState({ collapsed: was.collapsed });
       const fs = useFileStore.getState();
       if (fs.viewMode !== was.viewMode) fs.setViewMode(was.viewMode);
       if (fs.showHidden !== was.showHidden) fs.toggleShowHidden();

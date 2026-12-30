@@ -88,12 +88,13 @@ describe("the store's anchor", () => {
       showHidden: false, filterQuery: "", selectedPaths: new Set(), selectionAnchor: null,
     });
     try {
-      // Largest first: b(4) c(3) d(2) a(1). From b to d covers c, not a.
+      // Largest first: b(4) c(3) d(2) a(1). From b to a covers all four on screen; in the
+      // listing's own order (a b c d) it would cover only a and b.
       useViewOptionsStore.setState({ options: { ...parseViewOptions(null), sort: "size", dir: "desc" }, collapsed: new Set() });
       const s = useFileStore.getState;
       s().selectOnly("/d/b.txt");
-      s().selectRange("/d/d.txt", false);
-      expect([...s().selectedPaths].sort()).toEqual(["/d/b.txt", "/d/c.mp4", "/d/d.txt"]);
+      s().selectRange("/d/a.mp4", false);
+      expect([...s().selectedPaths].sort()).toEqual(["/d/a.mp4", "/d/b.txt", "/d/c.mp4", "/d/d.txt"]);
       // Grouped by kind: Videos (c, a) then Documents (b, d). Folded Videos is skipped over.
       useViewOptionsStore.setState({ options: { ...parseViewOptions(null), sort: "size", dir: "desc", group: "kind" }, collapsed: new Set(["Videos"]) });
       s().selectOnly("/d/b.txt");

@@ -373,6 +373,8 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
   const onScreen = useMemo(() => displayOrder(groups, foldedGroups(viewOptions, collapsed)), [groups, viewOptions, collapsed]);
   // A page left open past midnight moves its date groups on (Today becomes Yesterday).
   useEffect(() => {
+    // At once as well: the page may come back after midnight, with the store's day still old.
+    refreshDay();
     const timer = setInterval(refreshDay, 60_000);
     return () => clearInterval(timer);
   }, [refreshDay]);
