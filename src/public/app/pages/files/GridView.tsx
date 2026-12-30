@@ -1,5 +1,6 @@
 import { FileIcon } from "./FileIcon";
-import type { RowProps } from "./ListingTable";
+import { GroupHeading, type RowProps } from "./ListingTable";
+import type { FileEntry } from "./types";
 
 /** Tiles from this one on are laid out only when scrolled near; see DEFER_ROWS_FROM. */
 const DEFER_TILES_FROM = 80;
@@ -8,27 +9,32 @@ const DEFERRED_TILE = "[content-visibility:auto] [contain-intrinsic-size:auto_no
 
 // ─── Grid view ────────────────────────────────────────────────────────────────
 
+/**
+ * The folder as tiles. Sorted and grouped like the list (the view options' sort and grouping
+ * apply here too); the list's columns do not.
+ */
 export function GridView(props: RowProps) {
-  const { entries, creatingFolder, newFolderName, selectedPaths, sharedPaths,
+  const { entries, groups, options, collapsed, onToggleGroup, selectedPaths, sharedPaths,
           clipboard, onRowClick, onRowOpen, onRowCtx,
-          onFolderNameChange, onFolderCommit, onFolderCancel,
           onToggleSelect } = props;
 
   const anySelected = selectedPaths.size > 0;
+  let index = 0;
 
   return (
     <div className="space-y-2">
-      {creatingFolder && (
-        <input autoFocus value={newFolderName} onChange={(e) => onFolderNameChange(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") onFolderCommit(); if (e.key === "Escape") onFolderCancel(); }}
-          onBlur={onFolderCommit} placeholder="Folder name…"
-          className="bg-gray-800 border border-gray-600 rounded px-2 py-1 text-sm text-white outline-none w-48" />
-      )}
-      {entries.length === 0 && !creatingFolder && (
+      {entries.length === 0 && groups.every(g => g.entries.length === 0) && (
         <p className="py-6 text-center text-gray-600 text-xs">Empty directory</p>
       )}
-      <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(96px, 1fr))" }}>
-        {entries.map((entry, i) => {
+      {groups.map(group => {
+        const folded = group.title !== null && options.collapsible && collapsed.has(group.key);
+        return (
+          <section key={group.key} aria-label={group.title ?? undefined}>
+            {group.title !== null && <GroupHeading group={group} options={options} folded={folded} onToggle={onToggleGroup} />}
+            {!folded && (
+      <div className={`grid gap-2 ${group.title !== null ? "pt-2" : ""}`} style={{ gridTemplateColumns: "repeat(auto-fill, minmax(96px, 1fr))" }}>
+        {group.entries.map((entry: FileEntry) => {
+          const i = index++;
           const isSelected = selectedPaths.has(entry.path);
           const isCut = clipboard?.op === "cut" && clipboard.paths.includes(entry.path);
           return (
@@ -58,6 +64,10 @@ export function GridView(props: RowProps) {
           );
         })}
       </div>
+            )}
+          </section>
+        );
+      })}
     </div>
   );
 }

@@ -25,6 +25,8 @@ import { copyText } from "../lib/clipboard";
 import { FilePreview }   from "./files/FilePreview";
 import { ChmodDialog }   from "./files/ChmodDialog";
 import { ListingTable }  from "./files/ListingTable";
+import { useViewOptionsStore } from "../stores/viewOptionsStore";
+import { arrange, displayOrder, foldedGroups } from "./files/view-options";
 import { GridView }      from "./files/GridView";
 import { SambaManagerDialog } from "./files/SambaManagerDialog";
 import { AddShareDialog }     from "./files/AddShareDialog";
@@ -37,6 +39,7 @@ import { entryMenu, iconRow, pasteDestination, type ItemId, type MenuGroup, type
 import { Id3EditorDialog } from "./files/Id3EditorDialog";
 import { RenameDialogs }   from "./files/RenameDialogs";
 import { WrapFolderDialogs } from "./files/WrapFolderDialog";
+import { NewFolderDialogs } from "./files/NewFolderDialog";
 import { FolderSize } from "./files/FolderSize";
 import { isTextEntry, overlayOpen } from "../lib/keyboard";
 
@@ -84,7 +87,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
     // Delete
     deleteTargets, setDeleteTargets, confirmDelete,
     // New folder
-    creatingFolder, newFolderName, setCreatingFolder, setNewFolderName, commitNewFolder,
+    setNewFolderOpen,
     // View / selection
     viewMode, setViewMode, selectedPaths, toggleSelect, toggleSelectAll,
     showHidden, toggleShowHidden,
@@ -364,12 +367,32 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
   // are not dotfiles and would stay hidden if the toggle were flipped.
   const hiddenCount = entries.length - filterableCount;
 
+  // Sorted and grouped as this browser's view options say; the same order a Shift+click runs over.
+  const { options: viewOptions, collapsed, today, refreshDay, update: updateView, sortBy, toggleGroup } = useViewOptionsStore();
+  const groups = useMemo(() => arrange(shownEntries, viewOptions, today), [shownEntries, viewOptions, today]);
+  const onScreen = useMemo(() => displayOrder(groups, foldedGroups(viewOptions, collapsed)), [groups, viewOptions, collapsed]);
+  // A page left open past midnight moves its date groups on (Today becomes Yesterday).
+  useEffect(() => {
+    // At once as well: the page may come back after midnight, with the store's day still old.
+    refreshDay();
+    const timer = setInterval(refreshDay, 60_000);
+    return () => clearInterval(timer);
+  }, [refreshDay]);
+  // Nothing off screen stays selected, however it went: a group folded, folding turned back
+  // on with a group still folded, another grouping. What is not shown is not acted on.
+  useEffect(() => {
+    const { selectedPaths: selected } = useFileStore.getState();
+    if (selected.size === 0) return;
+    const shown = new Set(onScreen.map(e => e.path));
+    if ([...selected].some(p => !shown.has(p))) {
+      useFileStore.setState({ selectedPaths: new Set([...selected].filter(p => shown.has(p))) });
+    }
+  }, [onScreen]);
   const sharedRowProps = {
-    entries: shownEntries, creatingFolder, newFolderName, selectedPaths,
+    entries: onScreen, groups, options: viewOptions, collapsed, onToggleGroup: toggleGroup,
+    selectedPaths,
     sharedPaths: allSharedPaths, clipboard,
     onRowClick: handleRowClick, onRowOpen: openEntry, onRowCtx: handleRowCtx,
-    onFolderNameChange: setNewFolderName, onFolderCommit: commitNewFolder,
-    onFolderCancel: () => setCreatingFolder(false),
     onToggleSelect: toggleSelect, onToggleSelectAll: toggleSelectAll,
   };
 
@@ -494,7 +517,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
           className="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors disabled:opacity-50 shrink-0">
           ↑ Upload
         </button>
-        <button onClick={() => { setCreatingFolder(true); setNewFolderName(""); }}
+        <button onClick={() => setNewFolderOpen(true)}
           className="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white transition-colors shrink-0">
           + Folder
         </button>
@@ -581,7 +604,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
           {loadingDir ? (
             <p className="text-gray-500 text-sm">Loading…</p>
           ) : viewMode === "list" ? (
-            <ListingTable {...sharedRowProps} />
+            <ListingTable {...sharedRowProps} onSort={sortBy} onColumnsChange={(columns) => updateView({ columns })} />
           ) : (
             <GridView {...sharedRowProps} />
           )}
@@ -720,6 +743,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
 
       <RenameDialogs />
       <WrapFolderDialogs />
+      <NewFolderDialogs />
 
       <UploadProgressDialog />
       <OperationProgressDialog />
@@ -775,7 +799,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
             </>
           ) : (
             <>
-              <CtxItem label="New Folder"    icon={<FolderPlus size={14} />} onClick={() => { setCreatingFolder(true); setNewFolderName(""); setCtxMenu(null); }} />
+              <CtxItem label="New Folder"    icon={<FolderPlus size={14} />} onClick={() => { setNewFolderOpen(true); setCtxMenu(null); }} />
               <CtxItem label="Upload files…" icon={<Upload      size={14} />} onClick={() => { fileInputRef.current?.click(); setCtxMenu(null); }} />
               {clipboard && (
                 <CtxItem label={`Paste ${itemCount(clipboard.paths.length)} Here`} icon={<ClipboardPaste size={14} />}

@@ -20,10 +20,11 @@ export function currentIdentity(): Identity {
 }
 
 /** `id` with `args`, its output trimmed, or null when it fails (an unknown user). */
-async function runId(args: string[]): Promise<string | null> {
+async function runId(args: string[], timeoutMs?: number): Promise<string | null> {
   const bin = Bun.which("id", { PATH: SYSTEM_PATH });
   if (!bin) throw new Error("The id command is not installed; it is needed to look up a folder owner's groups");
-  const proc = Bun.spawn([bin, ...args], { env: { PATH: SYSTEM_PATH, LC_ALL: "C" }, stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+  // With a timeout, `id` is killed when it passes: its non-zero exit then reads as no answer.
+  const proc = Bun.spawn([bin, ...args], { env: { PATH: SYSTEM_PATH, LC_ALL: "C" }, stdout: "pipe", stderr: "ignore", stdin: "ignore", ...(timeoutMs ? { timeout: timeoutMs } : {}) });
   const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   return code === 0 ? out.trim() : null;
 }
@@ -32,6 +33,15 @@ async function runId(args: string[]): Promise<string | null> {
 function parseIds(text: string | null): number[] | null {
   if (text === null || !/^\d+(\s+\d+)*$/.test(text)) return null;
   return text.split(/\s+/).map(Number);
+}
+
+/**
+ * The account name of `uid`, or null when there is none (a uid used inside a container, or a
+ * removed user). For showing who owns a file, not for deciding anything.
+ */
+export async function userNameOf(uid: number, timeoutMs?: number): Promise<string | null> {
+  const name = await runId(["-nu", String(uid)], timeoutMs).catch(() => null);
+  return name && !/\s/.test(name) ? name : null;
 }
 
 /**

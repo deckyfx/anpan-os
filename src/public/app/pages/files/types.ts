@@ -8,6 +8,10 @@ export interface FileEntry {
   mode:     string;
   uid:      number;
   gid:      number;
+  /** When it was made (ms), or null where the filesystem keeps no creation time. */
+  created?: number | null;
+  /** The owner's account name, or null when the uid has none. */
+  owner?:   string | null;
 }
 
 export type ViewMode = "list" | "grid";
