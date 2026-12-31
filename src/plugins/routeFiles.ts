@@ -9,7 +9,7 @@ import { canonicalDir, canonicalTarget, isProtectedRoot } from "../lib/bind-path
 import { resolveEntryWithin, resolveWithin } from "../lib/path-guard";
 import { bins, commands } from "../lib/commands";
 import { ARCHIVE_KINDS, jobs, type JobSummary } from "../lib/jobs";
-import { CREATE_FORMATS, DEFAULT_ARCHIVE_LIMITS, archiveKind, createNeedsSevenZip, extractNeedsSevenZip, probeArchive, type CreateFormat } from "../lib/archives";
+import { DEFAULT_ARCHIVE_LIMITS, archiveKind, createNeedsSevenZip, extractNeedsSevenZip, probeArchive, type CreateFormat } from "../lib/archives";
 import { sevenZipBinary } from "../lib/archive-7z";
 import { compressAsOwner, extractAsOwner } from "../lib/file-worker/as-owner";
 import { parseFile } from "music-metadata";
@@ -763,7 +763,7 @@ export function filesPlugin(jwtSecret: string) {
     }, {
       body: t.Object({
         paths: t.Array(t.String(), { minItems: 1, maxItems: 10_000 }), dest: t.String(),
-        format: t.Optional(t.Union(CREATE_FORMATS.map(f => t.Literal(f)))),
+        format: t.Optional(t.Union([t.Literal("zip"), t.Literal("tar"), t.Literal("tar.gz"), t.Literal("7z")])),
         password: t.Optional(t.String({ maxLength: 1024 })),
       }),
       detail: { summary: "Compress files and folders into a zip, tar, tar.gz or 7z, optionally with a password (starts a job)" },

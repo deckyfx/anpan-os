@@ -143,10 +143,11 @@ export function formatDate(ms: number, now = Date.now()): string {
 
 /**
  * Whether the server can extract this file: zip, tar, tar.gz and tgz, the formats Bun.Archive
- * reads. Mirrors archiveKind in src/lib/archives.ts, which the server checks again.
+ * reads, and 7z and rar when 7-Zip is installed (`sevenZip`). Mirrors archiveKind in
+ * src/lib/archives.ts, which the server checks again.
  */
-export function isExtractable(name: string): boolean {
-  return /\.(zip|tar|tar\.gz|tgz)$/i.test(name);
+export function isExtractable(name: string, sevenZip = false): boolean {
+  return /\.(zip|tar|tar\.gz|tgz)$/i.test(name) || (sevenZip && /\.(7z|rar)$/i.test(name));
 }
 
 /**

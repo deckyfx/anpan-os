@@ -262,6 +262,12 @@ interface FileState {
   // ── Archive ───────────────────────────────────────────────────────────────
   /** The compress or extract job shown in a dialog; it runs on the server either way. */
   archiveJob: { id: string; title: string } | null;
+  /** What the server's archive support is (7-Zip installed or not); null until asked. */
+  archiveSupport: { sevenZip: boolean } | null;
+  /** An archive waiting for its password before it is extracted (the unlock dialog). */
+  archivePassword: { entry: FileEntry; dest: string } | null;
+  /** Entries waiting to be compressed with a password (the dialog that sets one). */
+  compressWithPassword: string[] | null;
 
   // ── Clipboard / copy-move ────────────────────────────────────────────────
   clipboard:        { op: "copy" | "cut"; paths: string[] } | null;
@@ -386,9 +392,24 @@ interface FileState {
   cancelUpload:     () => void;
   handleChmod:      () => Promise<void>;
   /** Zip `paths` into the current folder, as a server job. */
-  compress:         (paths: string[]) => Promise<void>;
+  /** Compress `paths` in `format` (zip by default), with `password` (a zip or 7z, through 7-Zip). */
+  compress:         (paths: string[], format?: "zip" | "tar" | "tar.gz" | "7z", password?: string) => Promise<void>;
+  /** Ask the server once whether 7-Zip is there; the menu offers RAR, 7z and passwords by it. */
+  loadArchiveSupport: () => Promise<void>;
+  /**
+   * Extract `entry` into `dest` (the folder on screen by default), asking for its password
+   * first when it needs one: an archive that does opens the unlock dialog instead.
+   */
+  requestExtract:   (entry: FileEntry, dest?: string) => Promise<void>;
+  /**
+   * Whether `password` opens the archive the unlock dialog is for; when it does, the extract
+   * starts and the dialog closes. Null when it opens it, else what to say.
+   */
+  unlockArchive:    (password: string) => Promise<string | null>;
+  setArchivePassword:     (v: FileState["archivePassword"]) => void;
+  setCompressWithPassword: (v: string[] | null) => void;
   /** Extract `entry` into a new folder in `dest` (the current folder by default), as a server job. */
-  extract:          (entry: FileEntry, dest?: string) => Promise<void>;
+  extract:          (entry: FileEntry, dest?: string, password?: string) => Promise<void>;
 
   // Clipboard / copy-move
   setClipboard:          (op: "copy" | "cut", paths: string[]) => void;
@@ -629,6 +650,9 @@ export const useFileStore = create<FileState>((set, get) => ({
   infoTarget: null,
 
   archiveJob: null,
+  archiveSupport: null,
+  archivePassword: null,
+  compressWithPassword: null,
 
   clipboard:        null,
   opProgress: null,
@@ -1127,18 +1151,51 @@ export const useFileStore = create<FileState>((set, get) => ({
     } catch { /* ignore */ }
   },
 
-  compress: async (paths) => {
+  compress: async (paths, format = "zip", password) => {
     if (!paths.length) return;
     const dest = get().currentPath;
-    const { data, error } = await api.api.files.compress.post({ paths, dest });
+    const { data, error } = await api.api.files.compress.post({ paths, dest, format, ...(password ? { password } : {}) });
     showArchiveJob(data, error, dest);
   },
 
-  extract: async (entry, dest) => {
+  loadArchiveSupport: async () => {
+    if (get().archiveSupport) return;
+    try {
+      const { data } = await api.api.files["archive-support"].get();
+      const sevenZip = (data as { sevenZip?: unknown } | null)?.sevenZip === true;
+      set({ archiveSupport: { sevenZip } });
+    } catch {
+      // Not known: the menu offers what Bun does on its own.
+    }
+  },
+
+  requestExtract: async (entry, dest) => {
+    const target = normalizePath(dest ?? get().currentPath);
+    const probe = await probeAnswer(entry.path, null);
+    if ("error" in probe) { useToastStore.getState().push(probe.error, "error"); return; }
+    if (probe.needsPassword) { set({ archivePassword: { entry, dest: target } }); return; }
+    await get().extract(entry, target);
+  },
+
+  unlockArchive: async (password) => {
+    const pending = get().archivePassword;
+    if (!pending) return null;
+    const probe = await probeAnswer(pending.entry.path, password);
+    if ("error" in probe) return probe.error;
+    if (probe.passwordOk === false) return "Wrong password";
+    set({ archivePassword: null });
+    await get().extract(pending.entry, pending.dest, password);
+    return null;
+  },
+
+  setArchivePassword:      (archivePassword)      => set({ archivePassword }),
+  setCompressWithPassword: (compressWithPassword) => set({ compressWithPassword }),
+
+  extract: async (entry, dest, password) => {
     // Spelled as currentPath is (no trailing slash, no doubled ones), so the refresh when the
     // job ends recognises "/data/" from the picker as the "/data" on screen.
     const target = normalizePath(dest ?? get().currentPath);
-    const { data, error } = await api.api.files.extract.post({ path: entry.path, dest: target });
+    const { data, error } = await api.api.files.extract.post({ path: entry.path, dest: target, ...(password ? { password } : {}) });
     showArchiveJob(data, error, target);
   },
 
@@ -1690,6 +1747,21 @@ export function wrapCancelledMessage(name: string): string {
 async function uncertainFolder(folder: string, name: string): Promise<string> {
   await refreshAfterChange([folder], []);
   return `No answer came from the server: whether "${name}" was made is not known, and nothing was moved. The folder has been read again.`;
+}
+
+/** What the server found looking at an archive before it is extracted (see archive-probe). */
+type ProbeAnswer = { needsPassword: boolean; passwordOk: boolean | null } | { error: string };
+
+/** Ask the server whether `path` needs a password, and with one, whether it opens it. */
+async function probeAnswer(path: string, password: string | null): Promise<ProbeAnswer> {
+  try {
+    const { data, error } = await api.api.files["archive-probe"].post({ path, ...(password ? { password } : {}) });
+    if (error) return { error: answerError(error.value, "Could not read the archive") };
+    const d = data as { needsPassword?: unknown; passwordOk?: unknown } | null;
+    return { needsPassword: d?.needsPassword === true, passwordOk: typeof d?.passwordOk === "boolean" ? d.passwordOk : null };
+  } catch {
+    return { error: "Connection lost" };
+  }
 }
 
 /** A New folder whose answer was lost: the folder is read again, so what happened shows. */

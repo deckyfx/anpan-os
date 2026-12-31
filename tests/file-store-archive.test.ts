@@ -17,6 +17,9 @@ const gates = new Map<string, Promise<void>[]>();
 const listCount = new Map<string, number>();
 
 let nextJob: JobSummary | null = null;
+/** Whether the fake archive needs a password ("open sesame"), and what each extract was asked with. */
+let locked = false;
+const extractBodies: Record<string, unknown>[] = [];
 const realFetch = globalThis.fetch;
 
 const entry = (dir: string, name: string, isDir = false) =>
@@ -42,7 +45,15 @@ beforeAll(() => {
 async function answer(input: Request | string | URL, init?: RequestInit): Promise<Response> {
   const req = input instanceof Request ? input : new Request(String(input), init);
   const url = new URL(req.url);
-  if (url.pathname === "/api/files/extract") return Response.json({ job: nextJob }, { status: 202 });
+  if (url.pathname === "/api/files/extract") {
+    extractBodies.push(await req.json() as Record<string, unknown>);
+    return Response.json({ job: nextJob }, { status: 202 });
+  }
+  if (url.pathname === "/api/files/archive-probe") {
+    const { password } = await req.json() as { password?: string };
+    if (!locked) return Response.json({ kind: "zip", needsPassword: false, passwordOk: password === undefined ? null : true });
+    return Response.json({ kind: "zip", needsPassword: true, passwordOk: password === undefined ? null : password === "open sesame" });
+  }
   if (url.pathname === "/api/files/list") {
     const path = url.searchParams.get("path") ?? "/";
     listCount.set(path, (listCount.get(path) ?? 0) + 1);
@@ -180,3 +191,38 @@ test("a listing read before a job ended, answering after it, is not kept in the 
   expect(await waitFor(() => listingCache.get("/e")?.entries.some(e => e.name === "photos-job-4") === true, 1000)).toBe(true);
 });
 
+
+test("an archive that needs a password opens the unlock dialog; a wrong one is said at once, the right one extracts", async () => {
+  const { useFileStore } = await import("../src/public/app/stores/fileStore");
+  const archive = entry("/arch", "secret.zip");
+  useFileStore.setState({ currentPath: "/arch", archivePassword: null });
+  locked = true;
+  extractBodies.length = 0;
+  nextJob = newJob("unlock-1");
+  try {
+    await useFileStore.getState().requestExtract(archive);
+    // No job yet: the dialog asks first.
+    expect(extractBodies).toEqual([]);
+    expect(useFileStore.getState().archivePassword).toEqual({ entry: archive, dest: "/arch" });
+    expect(await useFileStore.getState().unlockArchive("guess")).toBe("Wrong password");
+    expect(extractBodies).toEqual([]);
+    expect(useFileStore.getState().archivePassword).not.toBeNull();
+    expect(await useFileStore.getState().unlockArchive("open sesame")).toBeNull();
+    expect(useFileStore.getState().archivePassword).toBeNull();
+    expect(extractBodies).toEqual([{ path: "/arch/secret.zip", dest: "/arch", password: "open sesame" }]);
+  } finally {
+    locked = false;
+    useFileStore.setState({ archivePassword: null, archiveJob: null });
+  }
+});
+
+test("an archive with no password extracts at once, with none sent", async () => {
+  const { useFileStore } = await import("../src/public/app/stores/fileStore");
+  useFileStore.setState({ currentPath: "/arch", archivePassword: null });
+  extractBodies.length = 0;
+  nextJob = newJob("plain-1");
+  await useFileStore.getState().requestExtract(entry("/arch", "plain.zip"), "/arch/out/");
+  expect(useFileStore.getState().archivePassword).toBeNull();
+  expect(extractBodies).toEqual([{ path: "/arch/plain.zip", dest: "/arch/out" }]);
+  useFileStore.setState({ archiveJob: null });
+});

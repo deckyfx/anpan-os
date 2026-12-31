@@ -40,6 +40,7 @@ import { Id3EditorDialog } from "./files/Id3EditorDialog";
 import { RenameDialogs }   from "./files/RenameDialogs";
 import { WrapFolderDialogs } from "./files/WrapFolderDialog";
 import { NewFolderDialogs } from "./files/NewFolderDialog";
+import { ArchivePasswordDialogs, CompressPasswordDialogs } from "./files/ArchiveDialogs";
 import { FolderSize } from "./files/FolderSize";
 import { DropConfirmDialogs } from "./files/DropConfirmDialog";
 import { EntryList } from "./files/EntryList";
@@ -107,7 +108,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
     // Info
     infoTarget, setInfoTarget,
     // Archive
-    archiveJob, setArchiveJob, compress, extract,
+    archiveJob, setArchiveJob, compress, archiveSupport, loadArchiveSupport, requestExtract, setCompressWithPassword,
     // Clipboard
     clipboard, setClipboard, pasteClipboard, transfer,
     // Samba
@@ -159,6 +160,8 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
   useEffect(() => { closeInfoDrawer?.(false); }, [currentPath, closeInfoDrawer]);
   // A menu opened in another folder must not act there: it closes when the folder changes.
   useEffect(() => { setCtxMenu(null); }, [currentPath, setCtxMenu]);
+  // Whether 7-Zip is there decides what the Archive menu offers; asked once.
+  useEffect(() => { void loadArchiveSupport(); }, [loadArchiveSupport]);
   useEffect(() => { if (navError) closeInfoDrawer?.(false); }, [navError, closeInfoDrawer]);
 
   useEffect(() => {
@@ -301,6 +304,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
     music: musicKind(ctxMenu.entry, ctxTargets),
     sharing: sambaEnabled && !!sambaSetupPresent,
     shared: shares.some(sh => sh.source === "anpan" && sh.path === ctxMenu.entry!.path),
+    sevenZip: archiveSupport?.sevenZip === true,
   } : null;
 
   /** A button of the icon row. */
@@ -331,8 +335,12 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
       case "copy-to":        setTransferring({ op: "copy", entries: ctxTargets }); break;
       case "move-to":        setTransferring({ op: "move", entries: ctxTargets }); break;
       case "wrap":           setWrapTargets(ctxTargets); break;
-      case "compress":       void compress(ctxPaths); break;
-      case "extract-here":   void extract(e); break;
+      case "compress":          void compress(ctxPaths); break;
+      case "compress-tar-gz":   void compress(ctxPaths, "tar.gz"); break;
+      case "compress-tar":      void compress(ctxPaths, "tar"); break;
+      case "compress-7z":       void compress(ctxPaths, "7z"); break;
+      case "compress-password": setCompressWithPassword(ctxPaths); break;
+      case "extract-here":   void requestExtract(e); break;
       case "extract-to":     setExtractToEntry(e); break;
       case "music-open": case "music-next": case "music-queue": case "music-playlist": case "music-folder": case "music-m3u":
         runMusicAction(id, e, ctxTargets); break;
@@ -765,7 +773,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
           title={`Extract ${extractToEntry.name} to…`}
           initialPath={currentPath}
           requireListed
-          onSelect={(dest) => { const e = extractToEntry; setExtractToEntry(null); void extract(e, dest); }}
+          onSelect={(dest) => { const e = extractToEntry; setExtractToEntry(null); void requestExtract(e, dest); }}
           onClose={() => setExtractToEntry(null)}
         />
       )}
@@ -773,6 +781,8 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
       <RenameDialogs />
       <WrapFolderDialogs />
       <NewFolderDialogs />
+      <ArchivePasswordDialogs />
+      <CompressPasswordDialogs />
       <DropConfirmDialogs />
 
       {/* The rectangle of a mouse selection: fixed, so it is drawn in screen coordinates
