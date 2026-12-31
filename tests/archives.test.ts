@@ -340,6 +340,23 @@ describe("extract", () => {
     expect(lstatSync(join(dest, "l")).isSymbolicLink()).toBe(true);
   });
 
+  test("here: a chain of renamed links is followed as extracted, each rewritten only once all are resolved", async () => {
+    // t reaches d/x through s3 -> s2 -> s1 -> d, and every one of them is renamed.
+    const path = await put("chain.tar", makeTar([
+      { name: "d", type: "5" }, { name: "d/x", data: "from the archive" },
+      // Stored last link first: a listing that keeps creation order or reverses it then
+      // meets some link before one it is resolved through.
+      { name: "t", type: "2", linkname: "s3/x" }, { name: "s3", type: "2", linkname: "s2" },
+      { name: "s2", type: "2", linkname: "s1" }, { name: "s1", type: "2", linkname: "d" },
+    ]));
+    for (const taken of ["d", "s1", "s2", "s3"]) mkdirSync(join(dest, taken));
+    await Bun.write(join(dest, "d", "x"), "already here");
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(readFileSync(join(dest, "t"), "utf8")).toBe("from the archive");
+    for (const link of ["s1 (2)", "s2 (2)", "s3 (2)"]) expect(readFileSync(join(dest, link, "x"), "utf8")).toBe("from the archive");
+    expect(readFileSync(join(dest, "d", "x"), "utf8")).toBe("already here");
+  });
+
   test("names for Extract here: free ones kept, taken ones numbered past the archive's own", () => {
     const isDir = new Map([["a.txt", false], ["a (2).txt", false], ["d", true]]);
     expect([...freeNames(["a.txt", "a (2).txt", "d"], isDir, new Set(["a.txt", "d", "d (2)"]))]).toEqual([

@@ -1204,6 +1204,10 @@ async function relink(work: string, renamed: ReadonlyMap<string, string>): Promi
     return [renamed.get(first) ?? first, ...rest].join("/");
   };
   const realWork = await realpath(work);
+  // Every link resolved first, all in the workspace as extracted, then all rewritten: a link
+  // rewritten already names entries by their final names, which are not in the workspace, so
+  // one resolved through it afterwards would no longer resolve, and be left as it was.
+  const rewrites: Array<{ path: string; pointed: string }> = [];
   const stack = [""];
   while (stack.length) {
     const dir = stack.pop()!;
@@ -1218,10 +1222,12 @@ async function relink(work: string, renamed: ReadonlyMap<string, string>): Promi
       if (reached === null || !isUnder(reached, realWork)) continue;
       const reachedRel = relative(realWork, reached).split(sep).join("/");
       const pointed = posix.relative(posix.join("/", final(dir)), posix.join("/", final(reachedRel))) || ".";
-      if (pointed === target) continue;
-      await rm(join(work, rel));
-      await symlink(pointed, join(work, rel));
+      if (pointed !== target) rewrites.push({ path: join(work, rel), pointed });
     }
+  }
+  for (const { path, pointed } of rewrites) {
+    await rm(path);
+    await symlink(pointed, path);
   }
 }
 
