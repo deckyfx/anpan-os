@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
 import type { FileEntry, ViewMode, UploadItem, CtxMenu, SambaShare, ShareBackend, FileBrowserConfig } from "../pages/files/types";
-import { ListingGate, normalizePath, parentPath, rangeSelection, type ListingToken } from "../pages/files/helpers";
+import { ListingGate, normalizePath, parentPath, rangeSelection, type ArchiveSupport, type ListingToken } from "../pages/files/helpers";
+import type { ExtractMode } from "../../../lib/archives";
 import { joinName } from "../pages/files/batch-rename";
 import type { BatchItemResult } from "../../../lib/rename-batch";
 import { listingCache, nextReadMark, sortEntries } from "../pages/files/listing-cache";
@@ -262,10 +263,10 @@ interface FileState {
   // ── Archive ───────────────────────────────────────────────────────────────
   /** The compress or extract job shown in a dialog; it runs on the server either way. */
   archiveJob: { id: string; title: string } | null;
-  /** What the server's archive support is (7-Zip installed or not); null until asked. */
-  archiveSupport: { sevenZip: boolean } | null;
+  /** What the server's archive support is (7-Zip installed, and with a RAR decoder); null until asked. */
+  archiveSupport: ArchiveSupport | null;
   /** An archive waiting for its password before it is extracted (the unlock dialog). */
-  archivePassword: { entry: FileEntry; dest: string } | null;
+  archivePassword: { entry: FileEntry; dest: string; mode: ExtractMode } | null;
   /** Entries waiting to be compressed with a password (the dialog that sets one). */
   compressWithPassword: string[] | null;
 
@@ -397,10 +398,11 @@ interface FileState {
   /** Ask the server once whether 7-Zip is there; the menu offers RAR, 7z and passwords by it. */
   loadArchiveSupport: () => Promise<void>;
   /**
-   * Extract `entry` into `dest` (the folder on screen by default), asking for its password
-   * first when it needs one: an archive that does opens the unlock dialog instead.
+   * Extract `entry` into `dest` (the folder on screen by default), in a folder named after it
+   * or (`mode` "here") straight in, asking for its password first when it needs one: an
+   * archive that does opens the unlock dialog instead.
    */
-  requestExtract:   (entry: FileEntry, dest?: string) => Promise<void>;
+  requestExtract:   (entry: FileEntry, dest?: string, mode?: ExtractMode) => Promise<void>;
   /**
    * Whether `password` opens the archive the unlock dialog is for; when it does, the extract
    * starts and the dialog closes. Null when it opens it, else what to say.
@@ -408,8 +410,11 @@ interface FileState {
   unlockArchive:    (password: string) => Promise<string | null>;
   setArchivePassword:     (v: FileState["archivePassword"]) => void;
   setCompressWithPassword: (v: string[] | null) => void;
-  /** Extract `entry` into a new folder in `dest` (the current folder by default), as a server job. */
-  extract:          (entry: FileEntry, dest?: string, password?: string) => Promise<void>;
+  /**
+   * Extract `entry` into `dest` (the current folder by default) as a server job: in a new
+   * folder named after it, or with `mode` "here" its top entries straight into `dest`.
+   */
+  extract:          (entry: FileEntry, dest?: string, password?: string, mode?: ExtractMode) => Promise<void>;
 
   // Clipboard / copy-move
   setClipboard:          (op: "copy" | "cut", paths: string[]) => void;
@@ -1162,20 +1167,22 @@ export const useFileStore = create<FileState>((set, get) => ({
     if (get().archiveSupport) return;
     try {
       const { data, error } = await api.api.files["archive-support"].get();
-      const sevenZip = (data as { sevenZip?: unknown } | null)?.sevenZip;
+      const answer = data as { sevenZip?: unknown; rar?: unknown } | null;
       // Kept only when the server answered: a failed ask is asked again the next time.
-      if (!error && typeof sevenZip === "boolean") set({ archiveSupport: { sevenZip } });
+      if (!error && typeof answer?.sevenZip === "boolean") {
+        set({ archiveSupport: { sevenZip: answer.sevenZip, rar: answer.rar === true } });
+      }
     } catch {
       // Not known: the menu offers what Bun does on its own.
     }
   },
 
-  requestExtract: async (entry, dest) => {
+  requestExtract: async (entry, dest, mode = "folder") => {
     const target = normalizePath(dest ?? get().currentPath);
     const probe = await probeAnswer(entry.path, null);
     if ("error" in probe) { useToastStore.getState().push(probe.error, "error"); return; }
-    if (probe.needsPassword) { set({ archivePassword: { entry, dest: target } }); return; }
-    await get().extract(entry, target);
+    if (probe.needsPassword) { set({ archivePassword: { entry, dest: target, mode } }); return; }
+    await get().extract(entry, target, undefined, mode);
   },
 
   unlockArchive: async (password) => {
@@ -1187,18 +1194,18 @@ export const useFileStore = create<FileState>((set, get) => ({
     if ("error" in probe) return probe.error;
     if (probe.passwordOk === false) return "Wrong password";
     set({ archivePassword: null });
-    await get().extract(pending.entry, pending.dest, password);
+    await get().extract(pending.entry, pending.dest, password, pending.mode);
     return null;
   },
 
   setArchivePassword:      (archivePassword)      => set({ archivePassword }),
   setCompressWithPassword: (compressWithPassword) => set({ compressWithPassword }),
 
-  extract: async (entry, dest, password) => {
+  extract: async (entry, dest, password, mode = "folder") => {
     // Spelled as currentPath is (no trailing slash, no doubled ones), so the refresh when the
     // job ends recognises "/data/" from the picker as the "/data" on screen.
     const target = normalizePath(dest ?? get().currentPath);
-    const { data, error } = await api.api.files.extract.post({ path: entry.path, dest: target, ...(password ? { password } : {}) });
+    const { data, error } = await api.api.files.extract.post({ path: entry.path, dest: target, mode, ...(password ? { password } : {}) });
     showArchiveJob(data, error, target);
   },
 

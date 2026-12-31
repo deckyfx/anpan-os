@@ -82,7 +82,7 @@ type Performed = Omit<Extract<WorkerMessage, { type: "result" }>, "type">;
 async function perform(request: WorkerRequest, reporter: WorkerReporter): Promise<Performed> {
   switch (request.op) {
     case "extract":
-      return { path: await extractArchive(reporter, request.archive, request.destDir, request.limits, request.root, request.password) };
+      return { path: await extractArchive(reporter, request.archive, request.destDir, request.limits, request.root, request.password, request.mode) };
     case "compress":
       return { path: await compressArchive(reporter, request.sources, request.destDir, request.limits, request.root, request.format, request.password) };
     // The server may have gone (or given up) while the identity was checked; an env file

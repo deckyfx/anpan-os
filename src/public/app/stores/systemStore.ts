@@ -10,6 +10,8 @@ export interface ToolInfo {
   applicable:  boolean;
   available:   boolean;
   installHint: string;
+  /** What an installed tool lacks although it works in part, or null. */
+  note:        string | null;
 }
 
 /**

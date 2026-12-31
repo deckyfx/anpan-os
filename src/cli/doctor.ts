@@ -173,6 +173,8 @@ export async function runDoctor(): Promise<never> {
     if (!r.available) {
       console.log(`     ${DIM}└─ ${r.installHint}${RESET}`);
       missing++;
+    } else if (r.note) {
+      console.log(`     ${YELLOW}└─ ${r.note}${RESET}`);
     }
   }
 

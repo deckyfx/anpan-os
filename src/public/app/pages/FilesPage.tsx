@@ -71,7 +71,7 @@ const GROUP_ICONS: Record<MenuGroup["id"], React.ReactNode> = {
 const ITEM_ICONS: Partial<Record<ItemId, React.ReactNode>> = {
   open: <FolderOpen size={14} />, download: <Download size={14} />, "paste-here": <ClipboardPaste size={14} />,
   "copy-to": <FolderInput size={14} />, "move-to": <FolderOutput size={14} />, wrap: <FolderPlus size={14} />,
-  compress: <Archive size={14} />, "extract-here": <PackageOpen size={14} />, "extract-to": <FolderInput size={14} />,
+  compress: <Archive size={14} />, "extract-here": <PackageOpen size={14} />, "extract-folder": <FolderPlus size={14} />, "extract-to": <FolderInput size={14} />,
   "music-open": <Music size={14} />, "music-next": <ListStart size={14} />, "music-queue": <ListEnd size={14} />,
   "music-playlist": <ListPlus size={14} />, "music-folder": <Music size={14} />, "music-m3u": <Music size={14} />,
   "convert-mp3": <AudioLines size={14} />, "edit-id3": <Tags size={14} />, "convert-folder": <AudioLines size={14} />,
@@ -304,7 +304,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
     music: musicKind(ctxMenu.entry, ctxTargets),
     sharing: sambaEnabled && !!sambaSetupPresent,
     shared: shares.some(sh => sh.source === "anpan" && sh.path === ctxMenu.entry!.path),
-    sevenZip: archiveSupport?.sevenZip === true,
+    archive: archiveSupport ?? { sevenZip: false, rar: false },
   } : null;
 
   /** A button of the icon row. */
@@ -340,7 +340,8 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
       case "compress-tar":      void compress(ctxPaths, "tar"); break;
       case "compress-7z":       void compress(ctxPaths, "7z"); break;
       case "compress-password": setCompressWithPassword(ctxPaths); break;
-      case "extract-here":   void requestExtract(e); break;
+      case "extract-here":   void requestExtract(e, undefined, "here"); break;
+      case "extract-folder": void requestExtract(e, undefined, "folder"); break;
       case "extract-to":     setExtractToEntry(e); break;
       case "music-open": case "music-next": case "music-queue": case "music-playlist": case "music-folder": case "music-m3u":
         runMusicAction(id, e, ctxTargets); break;

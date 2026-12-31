@@ -274,10 +274,44 @@ describe("extract", () => {
     expect(statSync(out).mode & 0o777).toBe(0o777 & ~process.umask());
   });
 
-  test("an archive holding one folder gives that folder, not folder/folder", async () => {
-    const path = await put("release-1.2.tar.gz", Bun.gzipSync(makeTar([{ name: "app", type: "5" }, { name: "app/run.sh", data: "#!/bin/sh\n", mode: 0o755 }])));
+  test("an archive holding one folder of its own name gives that folder, not folder/folder", async () => {
+    const path = await put("app.tar.gz", Bun.gzipSync(makeTar([{ name: "app", type: "5" }, { name: "app/run.sh", data: "#!/bin/sh\n", mode: 0o755 }])));
     expect(await extractArchive(ctx, path, dest)).toBe(join(dest, "app"));
     expect(statSync(join(dest, "app", "run.sh")).mode & 0o777).toBe(0o755);
+  });
+
+  test("an archive holding one folder of another name goes into a folder named after the archive", async () => {
+    // "Extract to release-1.2/" means that folder, whatever the archive holds.
+    const path = await put("release-1.2.tar.gz", Bun.gzipSync(makeTar([{ name: "app", type: "5" }, { name: "app/run.sh", data: "#!/bin/sh\n" }])));
+    expect(await extractArchive(ctx, path, dest)).toBe(join(dest, "release-1.2"));
+    expect(tree(dest)).toEqual(["release-1.2/", "release-1.2/app/", "release-1.2/app/run.sh"]);
+  });
+
+  test("here: the top entries go straight into the folder, numbered beside what is there, nothing replaced", async () => {
+    const path = await put("loose.zip", makeZip([
+      { name: "a.txt", data: "from the archive" }, { name: "notes/" }, { name: "notes/n.txt", data: "n" },
+      { name: "b.txt", data: "b" }, { name: "link", symlinkTo: "b.txt" },
+    ]));
+    await Bun.write(join(dest, "a.txt"), "already here");
+    mkdirSync(join(dest, "notes"));
+    expect(await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here")).toBe(dest);
+    expect(tree(dest)).toEqual(["a (2).txt", "a.txt", "b.txt", "link", "notes/", "notes (2)/", "notes (2)/n.txt"]);
+    expect(readFileSync(join(dest, "a.txt"), "utf8")).toBe("already here");
+    expect(readFileSync(join(dest, "a (2).txt"), "utf8")).toBe("from the archive");
+    expect(readlinkSync(join(dest, "link"))).toBe("b.txt");
+    // Nothing of the workspace is left behind.
+    expect(workspaceIn(".anpan-extract-")).toBe("");
+  });
+
+  test("here: links that lead out of the archive's top are not kept; one to its top is, and lands on the folder", async () => {
+    await Bun.write(join(root, "secret"), "outside");
+    const path = await put("out.tar", makeTar([
+      { name: "f", data: "f" }, { name: "up", type: "2", linkname: "../secret" },
+      { name: "d", type: "5" }, { name: "d/up", type: "2", linkname: "../../secret" }, { name: "d/top", type: "2", linkname: ".." },
+    ]));
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(tree(dest)).toEqual(["d/", "d/top", "f"]);
+    expect(realpathSync(join(dest, "d", "top"))).toBe(realpathSync(dest));
   });
 
   test("links that stay inside are kept; ones that leave, and their chains, are not", async () => {
@@ -449,7 +483,7 @@ describe("the staging name taken over by someone else", () => {
   });
 
   test("an archive holding one folder, its emptied staging folder removed, leaves the name's new owner alone", async () => {
-    const path = await put("one.tar", makeTar([{ name: "app", type: "5" }, { name: "app/f", data: "f" }]));
+    const path = await put("app.tar", makeTar([{ name: "app", type: "5" }, { name: "app/f", data: "f" }]));
     const { reporter, occupied } = reoccupying();
     expect(await extractArchive(reporter, path, dest)).toBe(join(dest, "app"));
     expect(readFileSync(join(occupied(), "keep.txt"), "utf8")).toBe("someone else's");
@@ -526,7 +560,7 @@ describe("the staging name taken over by someone else", () => {
   });
 
   test("an archive holding one folder, its staging folder no longer empty, leaves it in place", async () => {
-    const path = await put("one.tar", makeTar([{ name: "app", type: "5" }, { name: "app/f", data: "f" }]));
+    const path = await put("app.tar", makeTar([{ name: "app", type: "5" }, { name: "app/f", data: "f" }]));
     let staging = "";
     const reporter = {
       ...ctx,

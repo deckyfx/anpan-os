@@ -19,7 +19,7 @@ function input(patch: Partial<MenuInput> & { name?: string; isDir?: boolean } = 
     music: patch.music ?? null,
     sharing: patch.sharing ?? false,
     shared: patch.shared ?? false,
-    sevenZip: patch.sevenZip ?? false,
+    archive: patch.archive ?? { sevenZip: false, rar: false },
   };
 }
 
@@ -33,11 +33,27 @@ describe("the entry menu's list", () => {
   });
 
   test("an archive gets an Archive submenu with what applies: its own extract first, then each format to compress into", () => {
-    expect(shape(entryMenu(input({ name: "a.zip" })))).toContain("archive[extract-here,extract-to,compress,compress-tar-gz,compress-tar]");
-    // A rar or 7z extracts, and 7z and a password are offered, only with 7-Zip on the server.
+    const extract = "extract-here,extract-folder,extract-to";
+    expect(shape(entryMenu(input({ name: "a.zip" })))).toContain(`archive[${extract},compress,compress-tar-gz,compress-tar]`);
+    // A 7z extracts, and 7z and a password are offered, only with 7-Zip on the server; a rar
+    // only when that 7-Zip has its RAR decoder too (Debian and Ubuntu leave it out).
+    const sevenZipOnly = { sevenZip: true, rar: false };
+    const withRar = { sevenZip: true, rar: true };
     expect(shape(entryMenu(input({ name: "a.rar" })))).toContain("archive[compress,compress-tar-gz,compress-tar]");
-    expect(shape(entryMenu(input({ name: "a.rar", sevenZip: true })))).toContain("archive[extract-here,extract-to,compress,compress-tar-gz,compress-tar,compress-7z,compress-password]");
-    expect(shape(entryMenu(input({ name: "b.7z", sevenZip: true })))).toContain("archive[extract-here,extract-to,compress,compress-tar-gz,compress-tar,compress-7z,compress-password]");
+    expect(shape(entryMenu(input({ name: "a.rar", archive: sevenZipOnly })))).toContain("archive[compress,compress-tar-gz,compress-tar,compress-7z,compress-password]");
+    expect(shape(entryMenu(input({ name: "a.rar", archive: withRar })))).toContain(`archive[${extract},compress,compress-tar-gz,compress-tar,compress-7z,compress-password]`);
+    expect(shape(entryMenu(input({ name: "b.7z", archive: sevenZipOnly })))).toContain(`archive[${extract},compress,compress-tar-gz,compress-tar,compress-7z,compress-password]`);
+  });
+
+  test("Extract to names the folder the archive extracts into, cut short when long", () => {
+    const labelOf = (name: string): string | undefined => {
+      const archive = entryMenu(input({ name })).find(e => e.kind === "group" && e.id === "archive");
+      const items = archive && archive.kind === "group" ? archive.items : [];
+      return items.find(i => i.id === "extract-folder")?.label;
+    };
+    expect(labelOf("photos.tar.gz")).toBe('Extract to "photos/"');
+    expect(labelOf("Album.ZIP")).toBe('Extract to "Album/"');
+    expect(labelOf(`${"x".repeat(60)}.zip`)).toBe(`Extract to "${"x".repeat(39)}…/"`);
   });
 
   test("audio files get a Music submenu, counted over the checked tracks", () => {

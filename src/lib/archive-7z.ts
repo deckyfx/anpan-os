@@ -44,25 +44,55 @@ export function sevenZipNewEnough(v: SevenZipVersion | null): boolean {
   return v !== null && (v.major > MIN_SEVEN_ZIP.major || (v.major === MIN_SEVEN_ZIP.major && v.minor >= MIN_SEVEN_ZIP.minor));
 }
 
-/** What 7-Zip on this machine is: its binary and version, or why it is not used. Asked once. */
-let found: Promise<{ bin: string | null; problem: string | null }> | null = null;
+/**
+ * Whether 7-Zip's `7z i` report lists a RAR decoder among its codecs. Debian and Ubuntu ship
+ * 7-Zip without one (it is in the separate 7zip-rar package): such a 7-Zip still lists the Rar
+ * formats and reads a RAR's index, then fails every file with "Unsupported Method".
+ */
+export function hasRarDecoder(info: string): boolean {
+  const at = info.search(/^Codecs:/m);
+  if (at === -1) return false;
+  // " 0  ED     40305 Rar5": index, flags (D = decodes), codec id, name.
+  return info.slice(at).split("\n").some(line => /^\s*\d+\s+\S*D\S*\s+[0-9A-Fa-f]+\s+Rar\d\s*$/.test(line));
+}
 
-async function findSevenZip(): Promise<{ bin: string | null; problem: string | null }> {
-  const bin = await commands.which("sevenzip");
-  if (!bin) return { bin: null, problem: null };
-  let banner: string;
+/** What 7-Zip on this machine is, as far as this app goes. */
+interface Found {
+  /** The binary, or null when it is missing or not used (see `problem`). */
+  bin: string | null;
+  /** Why an installed 7-Zip is not used, or null. */
+  problem: string | null;
+  /** It can decode RAR. */
+  rar: boolean;
+}
+
+/** What 7-Zip on this machine is. Asked once. */
+let found: Promise<Found> | null = null;
+
+/** Run 7-Zip with `args` alone and read what it prints, or null when it cannot be run. */
+async function ask7z(bin: string, args: string[]): Promise<string | null> {
   try {
-    const proc = Bun.spawn([bin], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "", LC_ALL: "C" } });
-    [banner] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    const proc = Bun.spawn([bin, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "", LC_ALL: "C" } });
+    const [text] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    return text;
   } catch {
-    // Listed but not runnable: as if it were not there.
-    return { bin: null, problem: "7-Zip is installed but could not be run" };
+    return null;
   }
+}
+
+async function findSevenZip(): Promise<Found> {
+  const bin = await commands.which("sevenzip");
+  if (!bin) return { bin: null, problem: null, rar: false };
+  const banner = await ask7z(bin, []);
+  // Listed but not runnable: as if it were not there.
+  if (banner === null) return { bin: null, problem: "7-Zip is installed but could not be run", rar: false };
   const version = sevenZipVersion(banner);
-  if (sevenZipNewEnough(version)) return { bin, problem: null };
-  const shown = (v: SevenZipVersion): string => `${v.major}.${String(v.minor).padStart(2, "0")}`;
-  const have = version ? shown(version) : "an unknown version";
-  return { bin: null, problem: `7-Zip ${shown(MIN_SEVEN_ZIP)} or newer is needed; this machine has ${have}` };
+  if (!sevenZipNewEnough(version)) {
+    const shown = (v: SevenZipVersion): string => `${v.major}.${String(v.minor).padStart(2, "0")}`;
+    const have = version ? shown(version) : "an unknown version";
+    return { bin: null, problem: `7-Zip ${shown(MIN_SEVEN_ZIP)} or newer is needed; this machine has ${have}`, rar: false };
+  }
+  return { bin, problem: null, rar: hasRarDecoder(await ask7z(bin, ["i"]) ?? "") };
 }
 
 /** The 7-Zip binary, or null when it is not installed or too old to trust (see MIN_SEVEN_ZIP). */
@@ -75,6 +105,30 @@ export async function sevenZipBinary(): Promise<string | null> {
 export async function sevenZipProblem(): Promise<string | null> {
   found ??= findSevenZip();
   return (await found).problem;
+}
+
+/** Whether the 7-Zip in use can decode RAR. */
+export async function sevenZipRar(): Promise<boolean> {
+  found ??= findSevenZip();
+  return (await found).rar;
+}
+
+/** Why RAR archives cannot be extracted here, with what to install. */
+export function noRarDecoder(): string {
+  return process.platform === "linux"
+    ? "This machine's 7-Zip has no RAR decoder (Debian or Ubuntu: apt install 7zip-rar)"
+    : "This machine's 7-Zip has no RAR decoder (install 7-Zip from 7-zip.org or Homebrew's sevenzip)";
+}
+
+/**
+ * What the doctor should say about a 7-Zip that is installed but limited: too old to be used,
+ * or unable to read RAR. Null when it is missing (the doctor says so already) or complete.
+ */
+export async function sevenZipCaveat(): Promise<string | null> {
+  found ??= findSevenZip();
+  const { bin, problem, rar } = await found;
+  if (problem) return problem;
+  return bin && !rar ? noRarDecoder() : null;
 }
 
 /** Forget what was found (tests, or 7-Zip installed meanwhile). */
@@ -184,6 +238,10 @@ export async function extractSevenZip(bin: string, archive: string, name: string
   if (/No space left|Disk full/i.test(text)) throw new JobError("The disk is full");
   const trouble = passwordTrouble(text, password !== null);
   if (trouble) throw new PasswordError(trouble, name);
+  // A method this 7-Zip lacks: RAR without the decoder, or a codec of a newer 7-Zip.
+  if (/Unsupported Method/i.test(text)) {
+    throw new JobError(`Could not extract ${name}: it is packed with a method this machine's 7-Zip cannot decode${/\.rar$/i.test(name) ? `. ${noRarDecoder()}` : ""}`);
+  }
   throw new JobError(`Could not extract ${name}: ${(res.stderr.trim() || res.stdout.trim()).split("\n").at(-1) ?? `7-Zip exited with ${res.code}`}`);
 }
 

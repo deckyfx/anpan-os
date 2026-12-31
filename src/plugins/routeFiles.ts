@@ -10,7 +10,7 @@ import { resolveEntryWithin, resolveWithin } from "../lib/path-guard";
 import { bins, commands } from "../lib/commands";
 import { ARCHIVE_KINDS, jobs, type JobSummary } from "../lib/jobs";
 import { DEFAULT_ARCHIVE_LIMITS, archiveKind, createNeedsSevenZip, extractNeedsSevenZip, probeArchive, type CreateFormat } from "../lib/archives";
-import { sevenZipBinary, sevenZipProblem } from "../lib/archive-7z";
+import { noRarDecoder, sevenZipBinary, sevenZipProblem, sevenZipRar } from "../lib/archive-7z";
 import { compressAsOwner, extractAsOwner } from "../lib/file-worker/as-owner";
 import { parseFile } from "music-metadata";
 import NodeID3 from "node-id3";
@@ -790,25 +790,37 @@ export function filesPlugin(jwtSecret: string) {
       if (extractNeedsSevenZip(kind) && !(await sevenZipBinary())) {
         set.status = 422; return { error: `7-Zip is needed to extract a 7z or rar archive; ${(await sevenZipProblem()) ?? "it is not installed"} (see System Doctor)` };
       }
+      if (kind === "rar" && !(await sevenZipRar())) {
+        set.status = 422; return { error: noRarDecoder() };
+      }
       const password = body.password ? body.password : null;
+      const mode = body.mode ?? "folder";
       if (!(await stat(dest).catch(() => null))?.isDirectory()) {
         set.status = 404; return { error: "The destination folder does not exist" };
       }
       const limits = { ...DEFAULT_ARCHIVE_LIMITS, maxBytes: config.extractMaxBytes };
       return startArchiveJob(set, () => jobs.start(
         { kind: "extract", title: `Extract ${basename(archive)}` },
-        async ctx => { await extractAsOwner(ctx, archive, dest, limits, config.filesRoot, password); },
+        async ctx => { await extractAsOwner(ctx, archive, dest, limits, config.filesRoot, password, mode); },
       ));
     }, {
-      body: t.Object({ path: t.String(), dest: t.String(), password: t.Optional(t.String({ maxLength: 1024 })) }),
-      detail: { summary: "Extract a zip, tar, tar.gz, 7z or rar archive, with its password if it has one (starts a job)" },
+      body: t.Object({
+        path: t.String(), dest: t.String(), password: t.Optional(t.String({ maxLength: 1024 })),
+        // folder (default): into a new folder named after the archive; here: its top entries straight into dest.
+        mode: t.Optional(t.Union([t.Literal("folder"), t.Literal("here")])),
+      }),
+      detail: { summary: "Extract a zip, tar, tar.gz, 7z or rar archive into a folder named after it or straight into dest, with its password if it has one (starts a job)" },
     })
 
     /**
      * GET /api/files/archive-support — what the archive menu may offer: 7-Zip installed or
-     * not decides RAR and 7z, and archives with a password.
+     * not decides 7z and archives with a password, and its RAR decoder decides RAR.
      */
-    .get("/archive-support", async () => ({ sevenZip: (await sevenZipBinary()) !== null, problem: await sevenZipProblem() }), {
+    .get("/archive-support", async () => ({
+      sevenZip: (await sevenZipBinary()) !== null,
+      rar: await sevenZipRar(),
+      problem: await sevenZipProblem(),
+    }), {
       detail: { summary: "Which archive formats this server can extract and create" },
     })
 

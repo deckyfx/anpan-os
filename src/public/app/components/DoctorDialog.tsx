@@ -228,6 +228,9 @@ function ToolRow({ tool }: { tool: ToolInfo }) {
       {tool.binary && !tool.available && (
         <p className="ml-6 mt-0.5 text-[10px] text-yellow-700 leading-snug">{tool.installHint}</p>
       )}
+      {tool.available && tool.note && (
+        <p className="ml-6 mt-0.5 text-[10px] text-yellow-700 leading-snug">{tool.note}</p>
+      )}
     </div>
   );
 }

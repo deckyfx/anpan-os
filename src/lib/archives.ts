@@ -45,7 +45,7 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { JobError, type JobContext } from "./jobs";
 import { canonicalOf } from "./path-guard";
 import { renameNoReplace as kernelRenameNoReplace, type RenameNoReplaceResult } from "./rename-noreplace";
-import { PasswordError, createSevenZip, extractSevenZip, listSevenZip, passwordOpens, sevenZipBinary, sevenZipProblem } from "./archive-7z";
+import { PasswordError, createSevenZip, extractSevenZip, listSevenZip, noRarDecoder, passwordOpens, sevenZipBinary, sevenZipProblem, sevenZipRar } from "./archive-7z";
 
 /**
  * What a compress or extract reports to: a job's context, a file worker's link back to the
@@ -77,6 +77,13 @@ export function createNeedsSevenZip(format: CreateFormat, password: string | nul
 export function extractNeedsSevenZip(kind: ArchiveKind): boolean {
   return SEVEN_ZIP_KINDS.has(kind);
 }
+
+/**
+ * Where an archive's contents go: `folder` makes one folder named after the archive and puts
+ * them in it; `here` puts what is at the archive's top straight into the destination.
+ */
+export type ExtractMode = "folder" | "here";
+export const EXTRACT_MODES: readonly ExtractMode[] = ["folder", "here"];
 
 export interface ArchiveLimits {
   /** Entries an archive may hold, to extract or to create. */
@@ -945,24 +952,25 @@ function extractFailure(err: unknown, name: string): JobError {
 }
 
 /**
- * Extract `archive` into a new folder in `destDir` and return the folder's path.
+ * Extract `archive` into `destDir` and return where its contents went.
  *
- * The folder is named after the archive (`photos.zip` → `photos`), or `photos (2)` when that
- * is taken. An archive holding a single folder at its top gives that folder instead, under
- * its own name, so `project.zip` holding `project/` does not become `project/project`.
- * Nothing in `destDir` is ever replaced.
+ * With `mode` "folder" they go into a new folder named after the archive (`photos.zip` →
+ * `photos`), or `photos (2)` when that is taken; an archive whose only top entry is a folder
+ * of that same name gives that folder, so `project.zip` holding `project/` does not become
+ * `project/project`. With "here" each top entry goes straight into `destDir`, as
+ * `name (2)` beside anything of the same name. Nothing in `destDir` is ever replaced.
  *
  * With `root`, the archive must really lie inside it when it is opened, not only when the
  * route checked its path.
  */
 export async function extractArchive(
   ctx: ArchiveReporter, archive: string, destDir: string, limits: ArchiveLimits = DEFAULT_ARCHIVE_LIMITS, root = "/",
-  password: string | null = null,
+  password: string | null = null, mode: ExtractMode = "folder",
 ): Promise<string> {
   const name = basename(archive);
   const kind = archiveKind(name);
   if (!kind) throw new JobError(`${name} is not an archive this extracts`);
-  if (extractNeedsSevenZip(kind)) return extractWithSevenZip(ctx, archive, name, destDir, limits, root, password);
+  if (extractNeedsSevenZip(kind)) return extractWithSevenZip(ctx, archive, name, destDir, limits, root, password, mode);
 
   // Opened once: the index is read and the files extracted from this one open file, so the
   // bytes checked are the bytes extracted even if another file is renamed over the path. A
@@ -971,7 +979,7 @@ export async function extractArchive(
   const handle = await openWithin(archive, canonicalOf(root), false);
   if (!handle) throw new JobError(`${name} is no longer there, or no longer inside the file manager's root`);
   try {
-    return await extractOpened(ctx, Bun.file(handle.fd), name, kind, destDir, limits, password);
+    return await extractOpened(ctx, Bun.file(handle.fd), name, kind, destDir, limits, password, mode);
   } finally {
     await handle.close();
   }
@@ -979,7 +987,7 @@ export async function extractArchive(
 
 async function extractOpened(
   ctx: ArchiveReporter, file: Blob, name: string, kind: ArchiveKind, destDir: string, limits: ArchiveLimits,
-  password: string | null,
+  password: string | null, mode: ExtractMode,
 ): Promise<string> {
   ctx.step("Reading the archive's index");
   if (kind !== "zip" && file.size > limits.maxTarFileBytes) {
@@ -1016,7 +1024,7 @@ async function extractOpened(
       throw extractFailure(err, name);
     }
     ctx.throwIfCancelled();
-    return await publishExtracted(ctx, work, name, files, bytes, destDir);
+    return await publishExtracted(ctx, work, name, files, bytes, destDir, mode);
   } finally {
     await ws.dispose(line => ctx.log(line));
   }
@@ -1027,15 +1035,17 @@ async function extractOpened(
  * `work` itself under the archive's, once checked (see sanitizeExtracted) and found no larger
  * than the index said (`files`, `bytes`). Returns the published folder's path.
  */
-async function publishExtracted(ctx: ArchiveReporter, work: string, name: string, files: number, bytes: number, destDir: string): Promise<string> {
-  // One folder at the top: hand that over, under its own name. Decided before the check,
-  // which must then judge links against that folder: `app/up -> ..` stays inside the
-  // staging folder but would lead out of `app` once it is moved into place.
+async function publishExtracted(
+  ctx: ArchiveReporter, work: string, name: string, files: number, bytes: number, destDir: string, mode: ExtractMode,
+): Promise<string> {
+  // In a folder, a single top folder of the archive's own name is that folder: decided before
+  // the check, which must then judge links against that folder, since `app/up -> ..` stays
+  // inside the staging folder but would lead out of `app` once it is moved into place.
+  // Here, the top entries land side by side, as they are side by side in the workspace.
+  const finalName = archiveStem(name);
   const top = await readdir(work);
-  const single = top.length === 1 ? join(work, top[0]!) : null;
-  const singleIsDir = single ? (await lstat(single)).isDirectory() : false;
-  const source = single && singleIsDir ? single : work;
-  const finalName = single && singleIsDir ? top[0]! : archiveStem(name);
+  const single = mode === "folder" && top.length === 1 && top[0] === finalName ? join(work, top[0]) : null;
+  const source = single && (await lstat(single)).isDirectory() ? single : work;
 
   ctx.step("Checking the extracted files");
   const result = await sanitizeExtracted(source);
@@ -1052,9 +1062,33 @@ async function publishExtracted(ctx: ArchiveReporter, work: string, name: string
   await ctx.commit();
 
   ctx.step("Moving into place");
-  const target = await publishDir(source, destDir, finalName, { log: line => ctx.log(line) });
-  ctx.log(`Extracted ${plural(result.files, "file", "files")} and ${plural(result.dirs, "folder", "folders")} into ${basename(target)}`);
-  return target;
+  const counted = `${plural(result.files, "file", "files")} and ${plural(result.dirs, "folder", "folders")}`;
+  if (mode === "folder") {
+    const target = await publishDir(source, destDir, finalName, { log: line => ctx.log(line) });
+    ctx.log(`Extracted ${counted} into ${basename(target)}`);
+    return target;
+  }
+  // One entry at a time, each under a free name. Not all-or-nothing: a failure part way
+  // leaves the entries already moved, and says how many.
+  const entries = await readdir(work);
+  let moved = 0;
+  try {
+    for (const entry of entries) {
+      const path = join(work, entry);
+      if ((await lstat(path)).isDirectory()) {
+        await publishDir(path, destDir, entry, { log: line => ctx.log(line) });
+      } else {
+        const dot = entry.lastIndexOf(".");
+        await publishFile(path, destDir, entry, dot > 0 ? entry.slice(dot) : "", { log: line => ctx.log(line) });
+      }
+      moved++;
+    }
+  } catch (err) {
+    if (moved > 0) ctx.log(`Moved ${moved} of ${entries.length} entries before this failed`);
+    throw err;
+  }
+  ctx.log(`Extracted ${counted} into ${basename(destDir) || destDir}`);
+  return destDir;
 }
 
 /**
@@ -1085,6 +1119,11 @@ async function needSevenZip(what: string): Promise<string> {
   return bin;
 }
 
+/** A JobError unless the 7-Zip in use can decode RAR (see hasRarDecoder). */
+async function needRarDecoder(): Promise<void> {
+  if (!(await sevenZipRar())) throw new JobError(noRarDecoder());
+}
+
 /**
  * Extract a RAR or 7z archive through 7-Zip, held to the same rules as Bun's own formats:
  * its listing is checked before anything is written (names, entry count, bytes, free space),
@@ -1096,8 +1135,10 @@ async function needSevenZip(what: string): Promise<string> {
  */
 async function extractWithSevenZip(
   ctx: ArchiveReporter, archive: string, name: string, destDir: string, limits: ArchiveLimits, root: string, password: string | null,
+  mode: ExtractMode,
 ): Promise<string> {
   const bin = await needSevenZip(`extract ${name}`);
+  if (archiveKind(name) === "rar") await needRarDecoder();
   // Where the archive really is, inside the root, as for Bun's formats.
   const handle = await openWithin(archive, canonicalOf(root), false);
   if (!handle) throw new JobError(`${name} is no longer there, or no longer inside the file manager's root`);
@@ -1123,7 +1164,7 @@ async function extractWithSevenZip(
     ctx.step(`Extracting ${plural(files, "file", "files")}`);
     await extractSevenZip(bin, archive, name, forChild(work), password);
     ctx.throwIfCancelled();
-    return await publishExtracted(ctx, work, name, files, bytes, destDir);
+    return await publishExtracted(ctx, work, name, files, bytes, destDir, mode);
   } finally {
     await ws.dispose(line => ctx.log(line));
   }
@@ -1151,6 +1192,7 @@ export async function probeArchive(archive: string, root: string, limits: Archiv
 
   if (extractNeedsSevenZip(kind)) {
     const bin = await needSevenZip(`open ${name}`);
+    if (kind === "rar") await needRarDecoder();
     try {
       const { entries, encrypted } = await listSevenZip(bin, archive, name, password);
       if (password === null) return { kind, needsPassword: encrypted, passwordOk: null };

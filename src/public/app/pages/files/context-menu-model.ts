@@ -4,7 +4,7 @@
  * grouped by topic, with only the items that apply. Pure, so its structure is tested without a DOM (tests/context-menu-model.test.ts);
  * FilesPage gives each item its icon and its action.
  */
-import { isExtractable, itemCount, transferProblem } from "./helpers";
+import { archiveFolderName, isExtractable, itemCount, transferProblem, type ArchiveSupport } from "./helpers";
 
 /** A button of the icon row. */
 export interface RowButton {
@@ -21,7 +21,7 @@ export type ItemId =
   | "open" | "download" | "paste-here"
   | "copy-to" | "move-to" | "wrap"
   | "copy-path-full" | "copy-path-name" | "copy-path-stem"
-  | "compress" | "compress-tar-gz" | "compress-tar" | "compress-7z" | "compress-password" | "extract-here" | "extract-to"
+  | "compress" | "compress-tar-gz" | "compress-tar" | "compress-7z" | "compress-password" | "extract-here" | "extract-folder" | "extract-to"
   | "music-open" | "music-next" | "music-queue" | "music-playlist" | "music-folder" | "music-m3u"
   | "convert-mp3" | "edit-id3" | "convert-folder"
   | "share" | "remove-share" | "permissions" | "info";
@@ -48,8 +48,8 @@ export interface MenuInput {
   sharing: boolean;
   /** The entry is shared by anpan-os, so it offers Remove Share rather than Share…. */
   shared: boolean;
-  /** 7-Zip is installed on the server: RAR and 7z extract, and 7z and passwords are offered. */
-  sevenZip: boolean;
+  /** What the server extracts and makes beyond zip and tar (7-Zip, and its RAR decoder). */
+  archive: ArchiveSupport;
 }
 
 /**
@@ -143,13 +143,19 @@ export function entryMenu(input: MenuInput): MenuNode[] {
   ]);
   // An archive's own actions first; then compressing into each format the server writes.
   const archiveItems: MenuItem[] = [];
-  if (!entry.isDir && isExtractable(entry.name, input.sevenZip)) archiveItems.push(item("extract-here", "Extract here"), item("extract-to", "Extract to…"));
+  if (!entry.isDir && isExtractable(entry.name, input.archive)) {
+    archiveItems.push(
+      item("extract-here", "Extract here"),
+      item("extract-folder", `Extract to "${shortened(archiveFolderName(entry.name), 40)}/"`),
+      item("extract-to", "Extract to…"),
+    );
+  }
   archiveItems.push(
     item("compress", `Compress${count} to zip`),
     item("compress-tar-gz", `Compress${count} to tar.gz`),
     item("compress-tar", `Compress${count} to tar`),
   );
-  if (input.sevenZip) archiveItems.push(item("compress-7z", `Compress${count} to 7z`), item("compress-password", "Compress with a password…"));
+  if (input.archive.sevenZip) archiveItems.push(item("compress-7z", `Compress${count} to 7z`), item("compress-password", "Compress with a password…"));
   const archive = group("archive", "Archive", archiveItems);
 
   const musicItems: MenuItem[] = [];
@@ -178,4 +184,9 @@ export function entryMenu(input: MenuInput): MenuNode[] {
   bottom.push(item("permissions", "Permissions…"), item("info", "Info"));
 
   return sections(top, [...organize, ...copyPath, ...archive, ...music, ...convert], bottom);
+}
+
+/** `text` cut to `max` characters with an ellipsis, so a long name keeps a menu narrow. */
+function shortened(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }

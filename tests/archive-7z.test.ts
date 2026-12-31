@@ -1,8 +1,8 @@
 import { test, expect, describe, beforeAll, afterAll, afterEach, spyOn } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PasswordError, forgetSevenZip, parseSlt, sevenZipNewEnough, sevenZipVersion } from "../src/lib/archive-7z";
+import { PasswordError, extractSevenZip, forgetSevenZip, hasRarDecoder, parseSlt, sevenZipCaveat, sevenZipNewEnough, sevenZipVersion } from "../src/lib/archive-7z";
 import { DEFAULT_ARCHIVE_LIMITS, compressArchive, entryThroughLink, extractArchive, probeArchive } from "../src/lib/archives";
 import { commands } from "../src/lib/commands";
 import { createTestClient, errMsg, loginAs } from "./helpers";
@@ -33,6 +33,90 @@ async function album(): Promise<{ dir: string; src: string; out: string }> {
   mkdirSync(join(dir, "out"));
   return { dir, src, out: join(dir, "out") };
 }
+
+/**
+ * A stand-in 7-Zip: a script that prints a 26.00 banner, a `7z i` report whose codecs hold a
+ * RAR decoder or not, and fails `7z x` as a 7-Zip without that decoder does. Deterministic
+ * whether or not this machine's real 7-Zip has one.
+ */
+function fake7z(rar: boolean): string {
+  const path = join(root, `fake7z-${rar ? "rar" : "norar"}-${n++}`);
+  const codecs = [" 0  ED     40108 Deflate", ...(rar ? [" 0  ED     40303 Rar3", " 0  ED     40305 Rar5"] : [])].join("\\n");
+  writeFileSync(path, [
+    "#!/bin/sh",
+    'case "$1" in',
+    '  "") echo "7-Zip 26.00 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-02-12" ;;',
+    `  i) printf 'Formats:\\n 0  ...F  Rar  rar r00\\n\\nCodecs:\\n${codecs}\\n' ;;`,
+    '  x) echo "ERROR: Unsupported Method : Vol 1/0121.jpg"; exit 2 ;;',
+    "esac",
+    "",
+  ].join("\n"));
+  chmodSync(path, 0o755);
+  return path;
+}
+
+describe("the RAR decoder", () => {
+  test("is read from the codecs of `7z i`, not from its formats", () => {
+    const formats = "Formats:\n 0  ...F  Rar      rar r00\n 0  ...F  Rar5     rar r00\n\nCodecs:\n";
+    expect(hasRarDecoder(`${formats} 0  ED     40108 Deflate\n 0  ED     40305 Rar5\n`)).toBe(true);
+    // Debian's and Ubuntu's 7zip: the Rar formats are listed, the decoders are not.
+    expect(hasRarDecoder(`${formats} 0  ED     40108 Deflate\n 0 4ED   303011B BCJ2\n`)).toBe(false);
+    expect(hasRarDecoder("no report")).toBe(false);
+  });
+
+  test("a 7-Zip without it: RAR is refused, said by the doctor and by archive-support, with what to install", async () => {
+    forgetSevenZip();
+    const which = spyOn(commands, "which").mockResolvedValue(fake7z(false));
+    try {
+      expect(await sevenZipCaveat()).toContain("no RAR decoder");
+      if (process.platform === "linux") expect(await sevenZipCaveat()).toContain("apt install 7zip-rar");
+      const dir = join(root, `t${n++}`);
+      mkdirSync(dir);
+      await Bun.write(join(dir, "Vol 1.rar"), "Rar!");
+      lines.length = 0;
+      await expect(extractArchive(ctx, join(dir, "Vol 1.rar"), dir)).rejects.toThrow("no RAR decoder");
+      // Refused before the index is read, not when the first file fails.
+      expect(lines).toEqual([]);
+      await expect(probeArchive(join(dir, "Vol 1.rar"), "/", DEFAULT_ARCHIVE_LIMITS, null)).rejects.toThrow("no RAR decoder");
+    } finally {
+      which.mockRestore();
+      forgetSevenZip();
+    }
+    const withRar = spyOn(commands, "which").mockResolvedValue(fake7z(true));
+    try {
+      expect(await sevenZipCaveat()).toBeNull();
+    } finally {
+      withRar.mockRestore();
+      forgetSevenZip();
+    }
+  });
+
+  test("the doctor shows it as a note on 7-Zip, found fresh each time it runs", async () => {
+    const available = spyOn(commands, "isAvailable").mockResolvedValue(true);
+    let which = spyOn(commands, "which").mockResolvedValue(fake7z(false));
+    try {
+      const noteOf = async (): Promise<string | null | undefined> => (await commands.doctor()).find(t => t.id === "sevenzip")?.note;
+      expect(await noteOf()).toContain("no RAR decoder");
+      expect((await commands.doctor()).find(t => t.id === "rsync")?.note).toBeNull();
+      // 7zip-rar installed meanwhile: the next doctor run sees it, without a restart.
+      which.mockRestore();
+      which = spyOn(commands, "which").mockResolvedValue(fake7z(true));
+      expect(await noteOf()).toBeNull();
+    } finally {
+      which.mockRestore();
+      available.mockRestore();
+      forgetSevenZip();
+    }
+  });
+
+  test("an archive packed with a method 7-Zip lacks says so, not only 7-Zip's line", async () => {
+    const dir = join(root, `t${n++}`);
+    mkdirSync(dir);
+    const failure = extractSevenZip(fake7z(false), join(dir, "Vol 1.rar"), "Vol 1.rar", dir, null);
+    await expect(failure).rejects.toThrow("packed with a method this machine's 7-Zip cannot decode");
+    await expect(extractSevenZip(fake7z(false), join(dir, "a.7z"), "a.7z", dir, null)).rejects.toThrow(/cannot decode$/);
+  });
+});
 
 describe("parseSlt", () => {
   test("reads each entry's path, size, type and whether it is encrypted, after the archive's own block", () => {
@@ -134,7 +218,8 @@ describe.skipIf(!has7z)("with 7-Zip installed", () => {
     await expect(extractArchive(ctx, made, out)).rejects.toMatchObject({ reason: "required" });
     expect(lines.some(l => l.startsWith("Extracting"))).toBe(false);
     const folder = await extractArchive(ctx, made, out, DEFAULT_ARCHIVE_LIMITS, "/", "files-only");
-    expect(readFileSync(join(folder, "01 Intro.txt"), "utf8")).toBe("intro");
+    expect(folder).toBe(join(out, "contents-only"));
+    expect(readFileSync(join(folder, "Album", "01 Intro.txt"), "utf8")).toBe("intro");
   });
 
   test("a zip with a password is made by 7-Zip (AES) and opened by Bun with it", async () => {
@@ -224,7 +309,7 @@ describe("routes", () => {
   test("archive-support says whether 7-Zip is there", async () => {
     forgetSevenZip();
     stubs.push(spyOn(commands, "which").mockResolvedValue(undefined));
-    expect((await call("get", "archive-support")).data).toEqual({ sevenZip: false, problem: null });
+    expect((await call("get", "archive-support")).data).toEqual({ sevenZip: false, rar: false, problem: null });
     stubs.pop()!.mockRestore();
     forgetSevenZip();
     // One too old (here: a program whose output names no 7-Zip version) is not used, and says why.
@@ -232,6 +317,20 @@ describe("routes", () => {
     const old = (await call("get", "archive-support")).data;
     expect(old?.sevenZip).toBe(false);
     expect(String(old?.problem)).toContain("or newer is needed");
+  });
+
+  test("archive-support says whether that 7-Zip decodes RAR, and extract refuses a RAR when it does not", async () => {
+    stubs.push(spyOn(commands, "which").mockResolvedValue(fake7z(false)));
+    expect((await call("get", "archive-support")).data).toEqual({ sevenZip: true, rar: false, problem: null });
+    const { dir } = await album();
+    await Bun.write(join(dir, "a.rar"), "Rar!");
+    const r = await call("post", "extract", { path: join(dir, "a.rar"), dest: dir });
+    expect(r.status).toBe(422);
+    expect(r.error).toContain("no RAR decoder");
+    stubs.pop()!.mockRestore();
+    forgetSevenZip();
+    stubs.push(spyOn(commands, "which").mockResolvedValue(fake7z(true)));
+    expect((await call("get", "archive-support")).data).toEqual({ sevenZip: true, rar: true, problem: null });
   });
 
   test("without 7-Zip: a rar or 7z is refused at once, and so are a 7z or a password to compress", async () => {

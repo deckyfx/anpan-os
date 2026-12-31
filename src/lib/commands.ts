@@ -28,6 +28,11 @@ export interface ToolDef {
    * otherwise the doctor could report one that its user then refuses to run.
    */
   searchPath?: string;
+  /**
+   * What is missing from an installed tool that still works in part, asked fresh each time the
+   * doctor runs, or null when nothing is. 7-Zip without its RAR decoder is one.
+   */
+  caveat?: () => Promise<string | null>;
 }
 
 /** All external binaries the app may invoke. Keys are stable identifiers. */
@@ -212,8 +217,15 @@ const TOOLS = {
     // Run as root on archives from anywhere in the files root, so only from folders only root can change.
     searchPath:  SYSTEM_PATH,
     installHint: {
-      linux:  "apt install 7zip  /  dnf install 7zip  (older systems: p7zip-full)",
+      // Debian and Ubuntu leave the RAR decoder out of 7zip; 7zip-rar adds it.
+      linux:  "apt install 7zip 7zip-rar  /  dnf install 7zip",
       darwin: "brew install sevenzip",
+    },
+    // Imported here, not at the top: archive-7z needs this module first.
+    caveat: async () => {
+      const sevenZip = await import("./archive-7z");
+      sevenZip.forgetSevenZip(); // just installed, perhaps: the reason the doctor is open
+      return sevenZip.sevenZipCaveat();
     },
   },
 } as const satisfies Record<string, ToolDef>;
@@ -239,6 +251,8 @@ export interface DoctorResult {
   applicable:  boolean;
   available:   boolean;
   installHint: string;
+  /** What an installed tool lacks although it works in part (see ToolDef.caveat), or null. */
+  note:        string | null;
 }
 
 // ─── Registry singleton ───────────────────────────────────────────────────────
@@ -333,14 +347,17 @@ class CommandRegistry {
         const binary = this.bin(id);
         const hints  = def.installHint as Partial<Record<Platform, string>>;
         const hint   = hints[PLATFORM] ?? hints.linux ?? "See documentation";
+        const available = await this.isAvailable(id);
+        const { caveat } = def as ToolDef;
         return {
           id,
           name:        def.name,
           feature:     def.feature,
           binary,
           applicable:  binary !== undefined,
-          available:   await this.isAvailable(id),
+          available,
           installHint: hint,
+          note:        available && caveat ? await caveat() : null,
         };
       }),
     );

@@ -27,7 +27,7 @@ A self-hosted home server dashboard in a single binary, built with **Bun**, **El
 - Click to select, double-click to open, Ctrl/Shift ranges, rectangle selection, drag files onto a folder to move them (with a confirmation)
 - Columns you can resize, move, show and hide (incl. Created, Permissions, Owner); sort by any column; group by kind, date, size or first letter; settings per browser
 - Rename and batch rename with live preview; Copy to… / Move to… through a folder browser; Wrap in new folder; Copy Path
-- Archives as background jobs with safety limits: create and extract zip, tar and tar.gz; with [7-Zip](https://www.7-zip.org) installed, also extract RAR and 7z, create 7z, and set or enter a password (zip AES-256 or 7z)
+- Archives as background jobs with safety limits: create and extract zip, tar and tar.gz (here, or into a folder named after the archive); with [7-Zip](https://www.7-zip.org) installed, also extract RAR and 7z, create 7z, and set or enter a password (zip AES-256 or 7z)
 - Copy and move with a progress list per item; chmod/chown UI; folder sizes
 - Work in a folder a user owns runs as that user, not root
 
@@ -44,7 +44,7 @@ A self-hosted home server dashboard in a single binary, built with **Bun**, **El
 
 - Linux (systemd) or macOS 11+ (launchd), x86-64 or arm64
 - Docker with the Compose plugin
-- Optional: 7-Zip (`7z`, or `7zz` on macOS) for RAR, 7z and password-protected archives
+- Optional: 7-Zip 25.01+ (`7z`, or `7zz` on macOS) for 7z and password-protected archives; RAR also needs its RAR decoder (Debian/Ubuntu: `apt install 7zip-rar`)
 - **Runs as root** (Docker, the file manager, CasaOS migration)
 - [Bun](https://bun.sh) ≥ 1.5 only to build from source; release binaries need nothing
 

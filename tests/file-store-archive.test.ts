@@ -55,7 +55,7 @@ async function answer(input: Request | string | URL, init?: RequestInit): Promis
   }
   if (url.pathname === "/api/files/archive-support") {
     supportAsks++;
-    return supportFails ? Response.json({ error: "busy" }, { status: 503 }) : Response.json({ sevenZip: true, problem: null });
+    return supportFails ? Response.json({ error: "busy" }, { status: 503 }) : Response.json({ sevenZip: true, rar: false, problem: null });
   }
   if (url.pathname === "/api/files/archive-probe") {
     const { password } = await req.json() as { password?: string };
@@ -212,13 +212,13 @@ test("an archive that needs a password opens the unlock dialog; a wrong one is s
     await useFileStore.getState().requestExtract(archive);
     // No job yet: the dialog asks first.
     expect(extractBodies).toEqual([]);
-    expect(useFileStore.getState().archivePassword).toEqual({ entry: archive, dest: "/arch" });
+    expect(useFileStore.getState().archivePassword).toEqual({ entry: archive, dest: "/arch", mode: "folder" });
     expect(await useFileStore.getState().unlockArchive("guess")).toBe("Wrong password");
     expect(extractBodies).toEqual([]);
     expect(useFileStore.getState().archivePassword).not.toBeNull();
     expect(await useFileStore.getState().unlockArchive("open sesame")).toBeNull();
     expect(useFileStore.getState().archivePassword).toBeNull();
-    expect(extractBodies).toEqual([{ path: "/arch/secret.zip", dest: "/arch", password: "open sesame" }]);
+    expect(extractBodies).toEqual([{ path: "/arch/secret.zip", dest: "/arch", mode: "folder", password: "open sesame" }]);
   } finally {
     locked = false;
     useFileStore.setState({ archivePassword: null, archiveJob: null });
@@ -232,15 +232,33 @@ test("an archive with no password extracts at once, with none sent", async () =>
   nextJob = newJob("plain-1");
   await useFileStore.getState().requestExtract(entry("/arch", "plain.zip"), "/arch/out/");
   expect(useFileStore.getState().archivePassword).toBeNull();
-  expect(extractBodies).toEqual([{ path: "/arch/plain.zip", dest: "/arch/out" }]);
+  expect(extractBodies).toEqual([{ path: "/arch/plain.zip", dest: "/arch/out", mode: "folder" }]);
   useFileStore.setState({ archiveJob: null });
+});
+
+test("Extract here asks for the password, then still extracts here", async () => {
+  const { useFileStore } = await import("../src/public/app/stores/fileStore");
+  const archive = entry("/arch", "secret.zip");
+  useFileStore.setState({ currentPath: "/arch", archivePassword: null });
+  locked = true;
+  extractBodies.length = 0;
+  nextJob = newJob("here-1");
+  try {
+    await useFileStore.getState().requestExtract(archive, undefined, "here");
+    expect(useFileStore.getState().archivePassword?.mode).toBe("here");
+    expect(await useFileStore.getState().unlockArchive("open sesame")).toBeNull();
+    expect(extractBodies).toEqual([{ path: "/arch/secret.zip", dest: "/arch", mode: "here", password: "open sesame" }]);
+  } finally {
+    locked = false;
+    useFileStore.setState({ archivePassword: null, archiveJob: null });
+  }
 });
 
 test("cancelling while the password is checked starts nothing, and leaves a newer prompt alone", async () => {
   const { useFileStore } = await import("../src/public/app/stores/fileStore");
   const first = entry("/arch", "first.zip");
   const second = entry("/arch", "second.zip");
-  useFileStore.setState({ currentPath: "/arch", archivePassword: { entry: first, dest: "/arch" } });
+  useFileStore.setState({ currentPath: "/arch", archivePassword: { entry: first, dest: "/arch", mode: "folder" } });
   locked = true;
   extractBodies.length = 0;
   let release!: () => void;
@@ -248,7 +266,7 @@ test("cancelling while the password is checked starts nothing, and leaves a newe
   try {
     const checking = useFileStore.getState().unlockArchive("open sesame");
     // Cancelled, then another archive asks, while the first password is being checked.
-    useFileStore.setState({ archivePassword: { entry: second, dest: "/arch" } });
+    useFileStore.setState({ archivePassword: { entry: second, dest: "/arch", mode: "folder" } });
     release();
     expect(await checking).toBeNull();
     expect(extractBodies).toEqual([]);
@@ -269,7 +287,7 @@ test("a failed ask about 7-Zip is not kept as no 7-Zip: the next ask goes to the
   expect(useFileStore.getState().archiveSupport).toBeNull();
   supportFails = false;
   await useFileStore.getState().loadArchiveSupport();
-  expect(useFileStore.getState().archiveSupport).toEqual({ sevenZip: true });
+  expect(useFileStore.getState().archiveSupport).toEqual({ sevenZip: true, rar: false });
   // Answered: kept, not asked again.
   await useFileStore.getState().loadArchiveSupport();
   expect(supportAsks).toBe(2);
