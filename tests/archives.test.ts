@@ -325,6 +325,21 @@ describe("extract", () => {
     expect(readFileSync(join(dest, "a.txt"), "utf8")).toBe("already here");
   });
 
+  test("here: a link reaching a renamed entry through another link follows it too", async () => {
+    // `l` reads as d/up/b.txt, but d/up leads back to the top: it reaches b.txt, renamed.
+    const path = await put("through.tar", makeTar([
+      { name: "b.txt", data: "from the archive" },
+      { name: "d", type: "5" }, { name: "d/up", type: "2", linkname: ".." },
+      { name: "l", type: "2", linkname: "d/up/b.txt" },
+    ]));
+    await Bun.write(join(dest, "b.txt"), "already here");
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(readFileSync(join(dest, "l"), "utf8")).toBe("from the archive");
+    expect(readFileSync(join(dest, "b.txt"), "utf8")).toBe("already here");
+    // A link at the top is published as a link, with its text.
+    expect(lstatSync(join(dest, "l")).isSymbolicLink()).toBe(true);
+  });
+
   test("names for Extract here: free ones kept, taken ones numbered past the archive's own", () => {
     const isDir = new Map([["a.txt", false], ["a (2).txt", false], ["d", true]]);
     expect([...freeNames(["a.txt", "a (2).txt", "d"], isDir, new Set(["a.txt", "d", "d (2)"]))]).toEqual([

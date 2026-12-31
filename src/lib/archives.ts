@@ -41,7 +41,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readlink, realpath, rename, rm, rmdir, stat, statfs, chmod, link, symlink, type FileHandle } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { totalmem } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { JobError, type JobContext } from "./jobs";
 import { canonicalOf } from "./path-guard";
 import { renameNoReplace as kernelRenameNoReplace, type RenameNoReplaceResult } from "./rename-noreplace";
@@ -1076,7 +1076,12 @@ async function publishExtracted(
   // a failure part way leaves the entries already moved, and says how many.
   const entries = await readdir(work);
   const isDir = new Map<string, boolean>();
-  for (const entry of entries) isDir.set(entry, (await lstat(join(work, entry))).isDirectory());
+  const isLink = new Set<string>();
+  for (const entry of entries) {
+    const info = await lstat(join(work, entry));
+    isDir.set(entry, info.isDirectory());
+    if (info.isSymbolicLink()) isLink.add(entry);
+  }
   const names = freeNames(entries, isDir, new Set(await readdir(destDir)));
   const renamed = new Map([...names].filter(([from, to]) => from !== to));
   if (renamed.size > 0) await relink(work, renamed);
@@ -1087,6 +1092,8 @@ async function publishExtracted(
       const name = names.get(entry)!;
       if (isDir.get(entry)) {
         await publishDir(path, destDir, name, { log: line => ctx.log(line) });
+      } else if (isLink.has(entry)) {
+        await publishLink(path, destDir, name, extensionOf(name));
       } else {
         await publishFile(path, destDir, name, extensionOf(name), { log: line => ctx.log(line) });
       }
@@ -1182,15 +1189,21 @@ export function freeNames(entries: readonly string[], isDir: ReadonlyMap<string,
 }
 
 /**
- * Point every relative link under `work` that reaches into a renamed top entry at that entry's
- * new name, as the entries will lie once moved out (a link inside a renamed folder counted
- * from that folder's new name). Links reaching anything else are left as they are.
+ * Point every relative link under `work` at what it reaches, by that entry's final name, as
+ * the entries will lie once moved out (a link inside a renamed folder counted from that
+ * folder's new name). What a link reaches is resolved for real, following the links on its
+ * way ("d/../../b.txt" through `d -> sub/deep` reaches b.txt), not read off its text: a link
+ * reaching a renamed entry by any way would otherwise lead to what is already in the folder.
+ * Called only when an entry is renamed; every link left has been checked to resolve inside
+ * `work` (see sanitizeExtracted).
  */
 async function relink(work: string, renamed: ReadonlyMap<string, string>): Promise<void> {
   const final = (rel: string): string => {
+    if (rel === "") return "";
     const [first = "", ...rest] = rel.split("/");
     return [renamed.get(first) ?? first, ...rest].join("/");
   };
+  const realWork = await realpath(work);
   const stack = [""];
   while (stack.length) {
     const dir = stack.pop()!;
@@ -1201,17 +1214,27 @@ async function relink(work: string, renamed: ReadonlyMap<string, string>): Promi
       if (!info.isSymbolicLink()) continue;
       const target = await readlink(join(work, rel));
       if (target.startsWith("/")) continue;
-      // Where the text leads, from the link's folder, within the extracted entries.
-      const reached = posix.normalize(posix.join(dir || ".", target));
-      if (reached === ".." || reached.startsWith("../")) continue;
-      if (!renamed.has(reached.split("/")[0]!)) continue;
-      const from = dir ? final(dir) : ".";
-      const pointed = posix.relative(from, final(reached)) || ".";
+      const reached = await realpath(join(work, rel)).catch(() => null);
+      if (reached === null || !isUnder(reached, realWork)) continue;
+      const reachedRel = relative(realWork, reached).split(sep).join("/");
+      const pointed = posix.relative(posix.join("/", final(dir)), posix.join("/", final(reachedRel))) || ".";
       if (pointed === target) continue;
       await rm(join(work, rel));
       await symlink(pointed, join(work, rel));
     }
   }
+}
+
+/**
+ * Give the link `staged` the name `name` in `dir`, or `name (2)` and so on, as a new link with
+ * the same text; never replaces anything. Not publishFile: on macOS, link() follows a final
+ * symlink and would link what it points to, or fail if that is gone.
+ */
+async function publishLink(staged: string, dir: string, name: string, ext: string): Promise<string> {
+  const target = await readlink(staged);
+  const path = await reserveUniquePath(dir, name, at => symlink(target, at), ext);
+  await rm(staged, { force: true });
+  return path;
 }
 
 /** A JobError unless the 7-Zip in use can decode RAR (see hasRarDecoder). */

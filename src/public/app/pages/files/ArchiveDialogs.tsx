@@ -98,7 +98,10 @@ export function CompressPasswordDialogs() {
   const pending = useFileStore(s => s.compressWithPassword);
   const close = useFileStore(s => s.setCompressWithPassword);
   if (!pending) return null;
-  return <CompressPasswordDialog key={pending.paths.join("\n")} paths={pending.paths} dest={pending.dest} onClose={() => close(null)} />;
+  // Closes only the dialog it was opened as: a slow answer to one cancelled meanwhile must not
+  // close another opened since, with what was typed in it.
+  const closeThis = () => { if (useFileStore.getState().compressWithPassword === pending) close(null); };
+  return <CompressPasswordDialog key={pending.paths.join("\n")} paths={pending.paths} dest={pending.dest} onClose={closeThis} />;
 }
 
 /**
