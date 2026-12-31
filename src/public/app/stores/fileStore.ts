@@ -10,6 +10,7 @@ import { UploadControl, newUploadId, uploadInChunks } from "../lib/chunked-uploa
 import { readStartAnswer, useJobsStore } from "./jobsStore";
 import { useViewOptionsStore } from "./viewOptionsStore";
 import { arrange, displayOrder, foldedGroups } from "../pages/files/view-options";
+import { applyMessage, startProgress, type TransferMessage, type TransferProgress } from "../pages/files/transfer-progress";
 
 function debounce<T extends unknown[]>(fn: (...args: T) => void, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -274,6 +275,8 @@ interface FileState {
     percent?: number;
     /** Set when the operation stopped on an existing output — runs it again, replacing. */
     onReplace?: () => void;
+    /** A copy or move: its sources, each with its state, for the dialog's list and bar. */
+    transfer?: TransferProgress;
   } | null;
 
   // ── Folder sizes ─────────────────────────────────────────────────────────
@@ -1163,9 +1166,9 @@ export const useFileStore = create<FileState>((set, get) => ({
     // Checked and taken in one step, before any await, so two starts cannot both pass.
     if (progressBusy(get().opProgress)) return false;
     const title = op === "copy" ? `Copying ${paths.length} item(s)…` : `Moving ${paths.length} item(s)…`;
-    set({ opProgress: { title, logs: [], done: false, error: "" } });
+    set({ opProgress: { title, logs: [], done: false, error: "", transfer: startProgress(op, paths, destination, get().entries) } });
 
-    type SSEEvent = { data: { log?: string; ok?: boolean; error?: string; end?: boolean } };
+    type SSEEvent = { data: TransferMessage & { ok?: boolean; end?: boolean } };
     /** What the stream has said so far. */
     const heard: TransferHeard = { ok: false, errors: [], end: false };
     const finish = (error = "") => set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, done: true, error } : null }));
@@ -1196,6 +1199,9 @@ export const useFileStore = create<FileState>((set, get) => ({
       for await (const event of data as AsyncIterable<SSEEvent>) {
         const m = event.data;
         if (!m) continue;
+        // The list and the bar follow every message: a source starting, done or failed, and
+        // the file the copy is on.
+        set((s) => (s.opProgress?.transfer ? { opProgress: { ...s.opProgress, transfer: applyMessage(s.opProgress.transfer, m) } } : {}));
         if (m.log !== undefined) {
           set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
         }

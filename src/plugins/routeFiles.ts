@@ -1372,8 +1372,10 @@ export function filesPlugin(jwtSecret: string) {
               if (!(await stat(src).catch(() => null))) {
                 hadError = true;
                 await agg.push({ error: `Source no longer exists, skipped: ${src}` });
+                await agg.push({ item: src, state: "failed" });
                 continue;
               }
+              await agg.push({ item: src, state: "start" });
               const args = hasRsync && bins.rsync
                 ? [bins.rsync, "-av", src, destination]
                 : [bins.cp ?? "cp", "-rv", src, destination];
@@ -1388,8 +1390,10 @@ export function filesPlugin(jwtSecret: string) {
               if (aborted) return;
               if (code !== 0) {
                 await agg.push({ error: `Copy failed with exit code ${code}` });
+                await agg.push({ item: src, state: "failed" });
                 return;
               }
+              await agg.push({ item: src, state: "done" });
             }
             // Checked here as well as in the loop: an empty sources array never enters
             // the loop, so without this an aborted request would still report success.
@@ -1480,8 +1484,10 @@ export function filesPlugin(jwtSecret: string) {
               if (!srcStat) {
                 hadError = true;
                 await agg.push({ error: `Source no longer exists, skipped: ${src}` });
+                await agg.push({ item: src, state: "failed" });
                 continue;
               }
+              await agg.push({ item: src, state: "start" });
 
               const sameDev = destStat && srcStat.dev === destStat.dev;
 
@@ -1502,8 +1508,10 @@ export function filesPlugin(jwtSecret: string) {
                 if (aborted) return;
                 if (code !== 0) {
                   await agg.push({ error: `Move failed with exit code ${code}` });
+                  await agg.push({ item: src, state: "failed" });
                   return;
                 }
+                await agg.push({ item: src, state: "done" });
               } else {
                 // Cross-device — rsync --remove-source-files, or cp + rm fallback
                 const hasRsync = await commands.isAvailable("rsync");
@@ -1520,6 +1528,7 @@ export function filesPlugin(jwtSecret: string) {
                 if (aborted) return;
                   if (code !== 0) {
                     await agg.push({ error: `Move failed with exit code ${code}` });
+                    await agg.push({ item: src, state: "failed" });
                     return;
                   }
                   // rsync --remove-source-files deletes the files it transferred but leaves
@@ -1529,6 +1538,7 @@ export function filesPlugin(jwtSecret: string) {
                   try {
                     await rm(src, { recursive: true, force: true });
                     await agg.push({ log: `Removed source: ${src}` });
+                    await agg.push({ item: src, state: "done" });
                   } catch (cleanErr) {
                     // A genuine failure (permissions, busy mount) leaves a duplicate: present
                     // at the destination and still at the source. Report it and carry on —
@@ -1536,6 +1546,7 @@ export function filesPlugin(jwtSecret: string) {
                     // under a message that says the move succeeded.
                     hadError = true;
                     await agg.push({ error: `Move succeeded but source cleanup failed: ${cleanErr instanceof Error ? cleanErr.message : String(cleanErr)}` });
+                    await agg.push({ item: src, state: "failed" });
                   }
                 } else {
                   // cp then rm fallback
@@ -1552,6 +1563,7 @@ export function filesPlugin(jwtSecret: string) {
                   if (aborted) return;
                   if (cpCode !== 0) {
                     await agg.push({ error: `Copy phase failed with exit code ${cpCode}` });
+                    await agg.push({ item: src, state: "failed" });
                     return;
                   }
                   // No `force` here: cp leaves the source in place, so this rm is the
@@ -1561,9 +1573,11 @@ export function filesPlugin(jwtSecret: string) {
                   try {
                     await rm(src, { recursive: true });
                     await agg.push({ log: `Removed source: ${src}` });
+                    await agg.push({ item: src, state: "done" });
                   } catch (cleanErr) {
                     hadError = true;
                     await agg.push({ error: `Move succeeded but source cleanup failed: ${cleanErr instanceof Error ? cleanErr.message : String(cleanErr)}` });
+                    await agg.push({ item: src, state: "failed" });
                   }
                 }
               }

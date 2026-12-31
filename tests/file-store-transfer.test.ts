@@ -593,3 +593,21 @@ test("New folder hidden by the filter is made but not selected: nothing off scre
     useFileStore.setState({ filterQuery: "" });
   }
 });
+
+test("the progress dialog's list follows the stream: each source's state, and the error a failed one had", async () => {
+  const { useFileStore } = await load();
+  contents.set("/tp", [entry("/tp", "a.mp4"), entry("/tp", "b.srt")]);
+  await useFileStore.getState().navigateTo("/tp");
+  answer = [
+    { item: "/tp/a.mp4", state: "start" }, { log: "a.mp4" }, { item: "/tp/a.mp4", state: "done" },
+    { error: "Source no longer exists, skipped: /tp/b.srt" }, { item: "/tp/b.srt", state: "failed" },
+    { end: true },
+  ];
+  await useFileStore.getState().transfer("copy", ["/tp/a.mp4", "/tp/b.srt"], "/dst");
+  const t = useFileStore.getState().opProgress?.transfer;
+  expect(t?.destination).toBe("/dst");
+  expect(t?.items.map(i => [i.name, i.state])).toEqual([["a.mp4", "done"], ["b.srt", "failed"]]);
+  expect(t?.items[1]?.error).toBe("Source no longer exists, skipped: /tp/b.srt");
+  useFileStore.setState({ opProgress: null });
+  answer = [{ ok: true }];
+});

@@ -18,6 +18,12 @@ export interface SSEMsg {
    * none: a stream that closes without it was cut short.
    */
   end?: boolean;
+  /**
+   * One source of a copy or move, as it starts, finishes or fails (`state`): the progress
+   * dialog lists the sources and counts them done. A failed one also has its own `error`.
+   */
+  item?:  string;
+  state?: "start" | "done" | "failed";
 }
 
 export type LogWriter = { write(s: string): Promise<void>; flush(): Promise<void> };
