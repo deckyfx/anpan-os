@@ -75,8 +75,12 @@ function TransferBody({ transfer, logs, done, error }: { transfer: TransferProgr
     status = `All ${itemCount(s.total)} ${transfer.op === "copy" ? "copied" : "moved"}`;
   } else {
     const verb = transfer.op === "copy" ? "copied" : "moved";
-    const notReached = s.total - s.through;
-    status = [`${s.done} ${verb}`, s.failed ? `${s.failed} failed` : "", notReached ? `${notReached} not reached` : ""].filter(Boolean).join(" · ");
+    // As the rows say: one still running when it ended was reached, and may be part done.
+    const unknown = s.total - s.through - s.waiting;
+    status = [
+      `${s.done} ${verb}`, s.failed ? `${s.failed} failed` : "",
+      unknown ? `${unknown} unknown` : "", s.waiting ? `${s.waiting} not reached` : "",
+    ].filter(Boolean).join(" · ");
   }
 
   return (

@@ -10,7 +10,7 @@
  *   const report = await commands.doctor();
  */
 
-import { EXTRA_BIN_DIRS, PLATFORM, SYSTEM_PATH, type Platform } from "./platform";
+import { ADMIN_TOOL_PATH, EXTRA_BIN_DIRS, PLATFORM, SYSTEM_PATH, type Platform } from "./platform";
 
 export interface ToolDef {
   /** Human-readable name shown in doctor output. */
@@ -214,8 +214,9 @@ const TOOLS = {
     description: "Archives beyond zip and tar: RAR, 7z, and password-protected archives",
     feature:     "file manager — extract RAR and 7z, create 7z, and archives with a password (optional)",
     binary:      { linux: "7z", darwin: "7zz" },
-    // Run as root on archives from anywhere in the files root, so only from folders only root can change.
-    searchPath:  SYSTEM_PATH,
+    // Run as root on archives from anywhere in the files root: only from where an
+    // administrator installs it (see ADMIN_TOOL_PATH), and run by the full path found there.
+    searchPath:  ADMIN_TOOL_PATH,
     installHint: {
       // Debian and Ubuntu leave the RAR decoder out of 7zip; 7zip-rar adds it.
       linux:  "apt install 7zip 7zip-rar  /  dnf install 7zip",
@@ -315,6 +316,19 @@ class CommandRegistry {
    */
   async which(id: ToolId): Promise<string | undefined> {
     return (await this.isAvailable(id)) ? this.bin(id) : undefined;
+  }
+
+  /**
+   * The full path of the tool's binary, as the availability check finds it, or null. For a
+   * tool to be run by the file worker (whose PATH is SYSTEM_PATH alone) or that must be the
+   * very file the check accepted.
+   */
+  locate(id: ToolId): string | null {
+    const binary = this.bin(id);
+    if (!binary) return null;
+    const { searchPath } = this.tools[id] as ToolDef;
+    if (searchPath !== undefined) return Bun.which(binary, { PATH: searchPath });
+    return Bun.which(binary) ?? Bun.which(binary, { PATH: EXTRA_BIN_DIRS.join(":") });
   }
 
   /** Discard cached availability — used by the doctor so a fresh install is picked up. */

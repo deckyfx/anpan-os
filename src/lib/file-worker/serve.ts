@@ -34,6 +34,18 @@ async function finish(message: WorkerMessage, code: number): Promise<never> {
 class WorkerReporter implements ArchiveReporter {
   private cancelled = false;
   private pendingCommit: ((ok: boolean) => void) | null = null;
+  /** Aborted with the cancel, so a 7-Zip run stops with it (see ArchiveReporter.signal). */
+  private readonly abort = new AbortController();
+
+  get signal(): AbortSignal {
+    return this.abort.signal;
+  }
+
+  /** Cancelled from now on, and whatever runs on the job's behalf is stopped. */
+  private markCancelled(): void {
+    this.cancelled = true;
+    this.abort.abort();
+  }
 
   step(text: string): void {
     send({ type: "step", text });
@@ -56,13 +68,13 @@ class WorkerReporter implements ArchiveReporter {
     });
     this.pendingCommit = null;
     if (!ok) {
-      this.cancelled = true;
+      this.markCancelled();
       throw new JobError("Cancelled");
     }
   }
 
   cancel(): void {
-    this.cancelled = true;
+    this.markCancelled();
   }
 
   answerCommit(ok: boolean): void {
@@ -70,7 +82,7 @@ class WorkerReporter implements ArchiveReporter {
   }
 
   endOfInput(): void {
-    this.cancelled = true;
+    this.markCancelled();
     this.pendingCommit?.(false);
   }
 }

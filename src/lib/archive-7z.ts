@@ -81,7 +81,10 @@ async function ask7z(bin: string, args: string[]): Promise<string | null> {
 }
 
 async function findSevenZip(): Promise<Found> {
-  const bin = await commands.which("sevenzip");
+  const name = await commands.which("sevenzip");
+  // The very file the lookup accepted, by its full path: run by name, the server's PATH, or
+  // the file worker's shorter one, could find another 7-Zip or none.
+  const bin = name === undefined ? null : name.includes("/") ? name : commands.locate("sevenzip");
   if (!bin) return { bin: null, problem: null, rar: false };
   const banner = await ask7z(bin, []);
   // Listed but not runnable: as if it were not there.
@@ -144,17 +147,36 @@ interface Run { code: number; stdout: string; stderr: string }
  * password its input is closed at once, so an archive that needs one fails at the prompt
  * rather than waiting. `cwd` is where relative names start.
  */
-async function run7z(bin: string, args: string[], password: string | null, cwd?: string, lines = 1): Promise<Run> {
+async function run7z(bin: string, args: string[], password: string | null, cwd?: string, lines = 1, signal?: AbortSignal): Promise<Run> {
+  // 7-Zip reads the password as one line: one with a line break in it would protect the
+  // archive with only its first line.
+  if (password !== null && /[\r\n]/.test(password)) throw new JobError("A password cannot contain a line break");
+  if (signal?.aborted) throw new JobError("Cancelled");
   const proc = Bun.spawn([bin, ...args], {
     cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe",
     // Fixed messages: they are matched below, and a translation would not match.
     env: { PATH: process.env.PATH ?? "", LC_ALL: "C", LANG: "C" },
   });
-  // Creating asks twice (the password, then again to confirm); listing and extracting once.
-  if (password !== null) proc.stdin.write(`${password}\n`.repeat(lines));
-  await proc.stdin.end();
-  const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  return { code, stdout, stderr };
+  // A cancel stops 7-Zip itself, so a long run does not go on after its job, and the
+  // workspace it writes into is cleared once it has exited.
+  const stop = (): void => { proc.kill(); };
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    try {
+      // Creating asks twice (the password, then again to confirm); listing and extracting once.
+      if (password !== null) proc.stdin.write(`${password}\n`.repeat(lines));
+      await proc.stdin.end();
+    } catch (err) {
+      // 7-Zip may exit without reading it (an archive that needs none, an early failure);
+      // what it printed says why.
+      if ((err as NodeJS.ErrnoException).code !== "EPIPE") throw err;
+    }
+    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    if (signal?.aborted) throw new JobError("Cancelled");
+    return { code, stdout, stderr };
+  } finally {
+    signal?.removeEventListener("abort", stop);
+  }
 }
 
 /** The archive asked for a password it was not given, or the one given is wrong. */
@@ -208,8 +230,10 @@ export function parseSlt(text: string): ArchiveEntry[] {
  * encrypted (a 7z made with encrypted headers) cannot be listed without one: that is a
  * PasswordError, "required" with none given and "wrong" with the wrong one.
  */
-export async function listSevenZip(bin: string, archive: string, name: string, password: string | null): Promise<{ entries: ArchiveEntry[]; encrypted: boolean }> {
-  const out = await run7z(bin, ["l", "-slt", "-bd", "-spd", "--", archive], password);
+export async function listSevenZip(
+  bin: string, archive: string, name: string, password: string | null, signal?: AbortSignal,
+): Promise<{ entries: ArchiveEntry[]; encrypted: boolean }> {
+  const out = await run7z(bin, ["l", "-slt", "-bd", "-spd", "--", archive], password, undefined, 1, signal);
   if (out.code !== 0) {
     const trouble = passwordTrouble(`${out.stdout}\n${out.stderr}`, password !== null);
     if (trouble) throw new PasswordError(trouble, name);
@@ -221,18 +245,23 @@ export async function listSevenZip(bin: string, archive: string, name: string, p
 
 /**
  * Whether `password` opens `archive`: tested on its smallest encrypted file, the quickest
- * proof. A listing alone does not tell, unless the index itself is encrypted.
+ * proof. A listing alone does not tell, unless the index itself is encrypted. Null when no
+ * file was tested after all: a name 7-Zip lists other than it is stored (one with a line
+ * break, shown as `_`) matches nothing, and 7-Zip then succeeds having tested nothing.
  */
-export async function passwordOpens(bin: string, archive: string, entries: ArchiveEntry[], password: string): Promise<boolean> {
+export async function passwordOpens(bin: string, archive: string, entries: ArchiveEntry[], password: string): Promise<boolean | null> {
   const smallest = entries.filter(e => e.encrypted && e.type === "file").sort((a, b) => a.size - b.size)[0];
   if (!smallest) return true;
   const out = await run7z(bin, ["t", "-bd", "-spd", "--", archive, smallest.name], password);
-  return out.code === 0;
+  if (out.code !== 0) return false;
+  return /No files to process/i.test(`${out.stdout}\n${out.stderr}`) ? null : true;
 }
 
 /** Extract `archive` into the empty folder `out`, links as links. */
-export async function extractSevenZip(bin: string, archive: string, name: string, out: string, password: string | null): Promise<void> {
-  const res = await run7z(bin, ["x", `-o${out}`, "-snl", "-y", "-bd", "-spd", "--", archive], password);
+export async function extractSevenZip(
+  bin: string, archive: string, name: string, out: string, password: string | null, signal?: AbortSignal,
+): Promise<void> {
+  const res = await run7z(bin, ["x", `-o${out}`, "-snl", "-y", "-bd", "-spd", "--", archive], password, undefined, 1, signal);
   if (res.code === 0) return;
   const text = `${res.stdout}\n${res.stderr}`;
   if (/No space left|Disk full/i.test(text)) throw new JobError("The disk is full");
@@ -250,14 +279,16 @@ export async function extractSevenZip(bin: string, archive: string, name: string
  * then encrypts its index too, so even the names need the password; a zip uses AES-256).
  * Each source keeps its own name at the top of the archive. Links are stored as links.
  */
-export async function createSevenZip(bin: string, sources: string[], out: string, format: SevenZipFormat, password: string | null): Promise<void> {
+export async function createSevenZip(
+  bin: string, sources: string[], out: string, format: SevenZipFormat, password: string | null, signal?: AbortSignal,
+): Promise<void> {
   // -spd: names are names, never wildcards ("report?.txt" must not take in "report1.txt").
   const args = ["a", `-t${format}`, "-snl", "-bd", "-y", "-spd"];
   if (password !== null) {
     // "-p" with no value: 7-Zip asks for the password (twice) on standard input.
     args.push("-p", format === "7z" ? "-mhe=on" : "-mem=AES256");
   }
-  const res = await run7z(bin, [...args, "--", out, ...sources], password, undefined, 2);
+  const res = await run7z(bin, [...args, "--", out, ...sources], password, undefined, 2, signal);
   if (res.code !== 0) {
     const text = `${res.stdout}\n${res.stderr}`;
     if (/No space left|Disk full/i.test(text)) throw new JobError("The disk is full");

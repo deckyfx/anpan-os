@@ -95,22 +95,26 @@ export function ArchivePasswordDialog({ entry, dest, onClose }: { entry: FileEnt
 
 /** The dialog that compresses entries with a password, while some wait for it. */
 export function CompressPasswordDialogs() {
-  const paths = useFileStore(s => s.compressWithPassword);
+  const pending = useFileStore(s => s.compressWithPassword);
   const close = useFileStore(s => s.setCompressWithPassword);
-  if (!paths) return null;
-  return <CompressPasswordDialog key={paths.join("\n")} paths={paths} onClose={() => close(null)} />;
+  if (!pending) return null;
+  return <CompressPasswordDialog key={pending.paths.join("\n")} paths={pending.paths} dest={pending.dest} onClose={() => close(null)} />;
 }
 
 /**
- * Compress the entries into a zip or a 7z with a password, typed twice. A 7z hides even the
- * names inside it; a zip (AES-256) opens in most tools, but anyone can still list its names.
+ * Compress the entries into a zip or a 7z with a password, typed twice, in `dest` (the folder
+ * the dialog was opened in, wherever the browser has gone since). A 7z hides even the names
+ * inside it; a zip (AES-256) opens in most tools, but anyone can still list its names.
+ * It closes once the server has started the job; refused, it stays, with what was chosen.
  */
-export function CompressPasswordDialog({ paths, onClose }: { paths: string[]; onClose: () => void }) {
+export function CompressPasswordDialog({ paths, dest, onClose }: { paths: string[]; dest: string; onClose: () => void }) {
   const compress = useFileStore(s => s.compress);
   const entries = useFileStore(s => s.entries);
   const [format, setFormat] = useState<"7z" | "zip">("7z");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
   const formId = useId();
   const problemId = useId();
   useEffect(() => { document.getElementById(`${formId}-pw`)?.focus(); }, [formId]);
@@ -118,12 +122,16 @@ export function CompressPasswordDialog({ paths, onClose }: { paths: string[]; on
   const byPath = new Map(entries.map(e => [e.path, e]));
   const items = paths.map(p => byPath.get(p) ?? ({ name: p.slice(p.lastIndexOf("/") + 1), path: p, isDir: false, ext: "" } as FileEntry));
   const mismatch = again.length > 0 && again !== password;
-  const ready = password.length > 0 && password === again;
+  const ready = password.length > 0 && password === again && !busy;
 
-  const submit = () => {
+  const submit = async () => {
     if (!ready) return;
-    void compress(paths, format, password);
-    onClose();
+    setBusy(true);
+    setRefused(null);
+    const why = await compress(paths, format, password, dest);
+    setBusy(false);
+    if (why === null) onClose();
+    else setRefused(why);
   };
 
   return (
@@ -134,7 +142,7 @@ export function CompressPasswordDialog({ paths, onClose }: { paths: string[]; on
           <button type="submit" form={formId} disabled={!ready} className={PRIMARY}>Compress</button>
         </>
       }>
-      <form id={formId} onSubmit={(e) => { e.preventDefault(); submit(); }} noValidate className="space-y-4">
+      <form id={formId} onSubmit={(e) => { e.preventDefault(); void submit(); }} noValidate className="space-y-4">
         <EntryList entries={items} max={3} label="To compress" />
         <fieldset>
           <legend className="text-sm font-medium text-gray-200 mb-1.5">Format</legend>
@@ -153,7 +161,7 @@ export function CompressPasswordDialog({ paths, onClose }: { paths: string[]; on
         </fieldset>
         <PasswordField id={`${formId}-pw`} label="Password" value={password} onChange={setPassword} />
         <PasswordField id={`${formId}-again`} label="Password again" value={again} onChange={setAgain} invalid={mismatch} describedBy={problemId} />
-        <p id={problemId} aria-live="polite" className="min-h-4 text-xs text-red-400">{mismatch ? "The passwords are not the same" : ""}</p>
+        <p id={problemId} aria-live="polite" className="min-h-4 text-xs text-red-400">{mismatch ? "The passwords are not the same" : refused ?? ""}</p>
         <p className="flex items-start gap-2 text-xs text-gray-500">
           <KeyRound size={13} className="shrink-0 mt-0.5" aria-hidden="true" />
           Keep the password somewhere safe: without it the archive cannot be opened, and anpan-os does not keep it.

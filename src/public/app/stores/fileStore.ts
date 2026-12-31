@@ -267,8 +267,11 @@ interface FileState {
   archiveSupport: ArchiveSupport | null;
   /** An archive waiting for its password before it is extracted (the unlock dialog). */
   archivePassword: { entry: FileEntry; dest: string; mode: ExtractMode } | null;
-  /** Entries waiting to be compressed with a password (the dialog that sets one). */
-  compressWithPassword: string[] | null;
+  /**
+   * Entries waiting to be compressed with a password (the dialog that sets one), and the
+   * folder the archive goes into: the one on screen when the dialog opened.
+   */
+  compressWithPassword: { paths: string[]; dest: string } | null;
 
   // ── Clipboard / copy-move ────────────────────────────────────────────────
   clipboard:        { op: "copy" | "cut"; paths: string[] } | null;
@@ -393,8 +396,12 @@ interface FileState {
   cancelUpload:     () => void;
   handleChmod:      () => Promise<void>;
   /** Zip `paths` into the current folder, as a server job. */
-  /** Compress `paths` in `format` (zip by default), with `password` (a zip or 7z, through 7-Zip). */
-  compress:         (paths: string[], format?: "zip" | "tar" | "tar.gz" | "7z", password?: string) => Promise<void>;
+  /**
+   * Compress `paths` in `format` (zip by default), with `password` (a zip or 7z, through
+   * 7-Zip), into `dest` (the folder on screen by default). Resolves with null once the job
+   * has started, else with why it did not (also shown as a toast).
+   */
+  compress:         (paths: string[], format?: "zip" | "tar" | "tar.gz" | "7z", password?: string, dest?: string) => Promise<string | null>;
   /** Ask the server once whether 7-Zip is there; the menu offers RAR, 7z and passwords by it. */
   loadArchiveSupport: () => Promise<void>;
   /**
@@ -409,7 +416,7 @@ interface FileState {
    */
   unlockArchive:    (password: string) => Promise<string | null>;
   setArchivePassword:     (v: FileState["archivePassword"]) => void;
-  setCompressWithPassword: (v: string[] | null) => void;
+  setCompressWithPassword: (v: FileState["compressWithPassword"]) => void;
   /**
    * Extract `entry` into `dest` (the current folder by default) as a server job: in a new
    * folder named after it, or with `mode` "here" its top entries straight into `dest`.
@@ -568,11 +575,12 @@ function catchUpOnScreen(): void {
  * is still the one on screen. Watched through the jobs store rather than the dialog, so the
  * listing catches up even when the dialog was closed while the job ran.
  */
-function showArchiveJob(data: unknown, error: unknown, dest: string): void {
+function showArchiveJob(data: unknown, error: unknown, dest: string): string | null {
   const answer = readStartAnswer(data, error);
   if (!answer.started || !answer.job) {
-    useToastStore.getState().push(answer.error ?? "The request failed", "error");
-    return;
+    const why = answer.error ?? "The request failed";
+    useToastStore.getState().push(why, "error");
+    return why;
   }
   const job = answer.job;
   archiveJobDirs.set(job.id, dest);
@@ -582,6 +590,7 @@ function showArchiveJob(data: unknown, error: unknown, dest: string): void {
   // jobs store over the live stream, before the request that started it has answered; that
   // end was the only notification, so the state as it is now is checked once here.
   settleArchiveJobs(useJobsStore.getState().jobs);
+  return null;
 }
 
 /**
@@ -1156,11 +1165,10 @@ export const useFileStore = create<FileState>((set, get) => ({
     } catch { /* ignore */ }
   },
 
-  compress: async (paths, format = "zip", password) => {
-    if (!paths.length) return;
-    const dest = get().currentPath;
+  compress: async (paths, format = "zip", password, dest = get().currentPath) => {
+    if (!paths.length) return "Nothing to compress";
     const { data, error } = await api.api.files.compress.post({ paths, dest, format, ...(password ? { password } : {}) });
-    showArchiveJob(data, error, dest);
+    return showArchiveJob(data, error, dest);
   },
 
   loadArchiveSupport: async () => {

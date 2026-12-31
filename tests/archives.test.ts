@@ -4,7 +4,7 @@ import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
-  DEFAULT_ARCHIVE_LIMITS, archiveKind, archiveStem, compressToZip, extractArchive, listTar, listZip,
+  DEFAULT_ARCHIVE_LIMITS, archiveKind, archiveStem, compressToZip, entryThroughLink, extractArchive, freeNames, listTar, listZip,
   diskSpace, listWithin, openFiles, workspaceOptions, openWithin, parseOpenFilesLimit, publishDir, publishFile, reserveUniquePath, sanitizeExtracted, spareDescriptors, unsafeEntryName, type ArchiveLimits,
 } from "../src/lib/archives";
 import { JobError } from "../src/lib/jobs";
@@ -301,6 +301,43 @@ describe("extract", () => {
     expect(readlinkSync(join(dest, "link"))).toBe("b.txt");
     // Nothing of the workspace is left behind.
     expect(workspaceIn(".anpan-extract-")).toBe("");
+  });
+
+  test("here: a link to an entry that is renamed beside what is there follows it, never the file already there", async () => {
+    const path = await put("linked.tar", makeTar([
+      { name: "a.txt", data: "from the archive" },
+      { name: "to-a", type: "2", linkname: "a.txt" },
+      { name: "d", type: "5" }, { name: "d/x", data: "x" }, { name: "d/up-a", type: "2", linkname: "../a.txt" }, { name: "d/self-x", type: "2", linkname: "x" },
+      { name: "to-dx", type: "2", linkname: "d/x" },
+      { name: "kept", type: "2", linkname: "plain.txt" }, { name: "plain.txt", data: "p" },
+    ]));
+    await Bun.write(join(dest, "a.txt"), "already here");
+    mkdirSync(join(dest, "d"));
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(readlinkSync(join(dest, "to-a"))).toBe("a (2).txt");
+    expect(readFileSync(join(dest, "to-a"), "utf8")).toBe("from the archive");
+    expect(readlinkSync(join(dest, "d (2)", "up-a"))).toBe("../a (2).txt");
+    expect(readFileSync(join(dest, "d (2)", "up-a"), "utf8")).toBe("from the archive");
+    // Within a renamed folder, and to an entry not renamed: as they were.
+    expect(readlinkSync(join(dest, "d (2)", "self-x"))).toBe("x");
+    expect(readlinkSync(join(dest, "kept"))).toBe("plain.txt");
+    expect(readlinkSync(join(dest, "to-dx"))).toBe("d (2)/x");
+    expect(readFileSync(join(dest, "a.txt"), "utf8")).toBe("already here");
+  });
+
+  test("names for Extract here: free ones kept, taken ones numbered past the archive's own", () => {
+    const isDir = new Map([["a.txt", false], ["a (2).txt", false], ["d", true]]);
+    expect([...freeNames(["a.txt", "a (2).txt", "d"], isDir, new Set(["a.txt", "d", "d (2)"]))]).toEqual([
+      ["a (2).txt", "a (2).txt"], ["a.txt", "a (3).txt"], ["d", "d (3)"],
+    ]);
+  });
+
+  test("an archive's link check is linear: thousands of links are no work", () => {
+    const entries = Array.from({ length: 20_000 }, (_, i) => ({ name: `l${i}`, size: 0, type: "symlink" as const }));
+    const started = performance.now();
+    expect(entryThroughLink([...entries, { name: "plain.txt", size: 1, type: "file" }])).toBeNull();
+    expect(entryThroughLink([...entries, { name: "l7/x", size: 1, type: "file" }])).toBe("l7/x");
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   test("here: links that lead out of the archive's top are not kept; one to its top is, and lands on the folder", async () => {

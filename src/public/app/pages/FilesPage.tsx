@@ -339,7 +339,7 @@ export function FilesPage({ onNavigate }: { onNavigate: (path: string) => void }
       case "compress-tar-gz":   void compress(ctxPaths, "tar.gz"); break;
       case "compress-tar":      void compress(ctxPaths, "tar"); break;
       case "compress-7z":       void compress(ctxPaths, "7z"); break;
-      case "compress-password": setCompressWithPassword(ctxPaths); break;
+      case "compress-password": setCompressWithPassword({ paths: ctxPaths, dest: currentPath }); break;
       case "extract-here":   void requestExtract(e, undefined, "here"); break;
       case "extract-folder": void requestExtract(e, undefined, "folder"); break;
       case "extract-to":     setExtractToEntry(e); break;

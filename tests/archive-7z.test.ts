@@ -2,8 +2,8 @@ import { test, expect, describe, beforeAll, afterAll, afterEach, spyOn } from "b
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PasswordError, extractSevenZip, forgetSevenZip, hasRarDecoder, parseSlt, sevenZipCaveat, sevenZipNewEnough, sevenZipVersion } from "../src/lib/archive-7z";
-import { DEFAULT_ARCHIVE_LIMITS, compressArchive, entryThroughLink, extractArchive, probeArchive } from "../src/lib/archives";
+import { PasswordError, createSevenZip, extractSevenZip, forgetSevenZip, hasRarDecoder, parseSlt, passwordOpens, sevenZipBinary, sevenZipCaveat, sevenZipNewEnough, sevenZipVersion } from "../src/lib/archive-7z";
+import { DEFAULT_ARCHIVE_LIMITS, compressArchive, entryThroughLink, extractArchive, probeArchive, type ArchiveEntry } from "../src/lib/archives";
 import { commands } from "../src/lib/commands";
 import { createTestClient, errMsg, loginAs } from "./helpers";
 
@@ -14,7 +14,8 @@ import { createTestClient, errMsg, loginAs } from "./helpers";
  * tested with 7-Zip stubbed out either way.
  */
 
-const has7z = Bun.which("7z") !== null || Bun.which("7zz") !== null;
+// Found as the server finds it (see commands.locate), so these run exactly where it would use 7-Zip.
+const has7z = commands.locate("sevenzip") !== null;
 const lines: string[] = [];
 const ctx = { step: (s: string) => { lines.push(s); }, log: (s: string) => { lines.push(s); }, throwIfCancelled: () => {}, commit: () => {} };
 let root: string;
@@ -118,6 +119,46 @@ describe("the RAR decoder", () => {
   });
 });
 
+/** A stand-in 7-Zip that runs `body` (a shell `case "$1"` arm list) and is otherwise silent. */
+function script(body: string): string {
+  const path = join(root, `fake7z-script-${n++}`);
+  writeFileSync(path, ["#!/bin/sh", 'case "$1" in', body, "esac", ""].join("\n"));
+  chmodSync(path, 0o755);
+  return path;
+}
+
+describe("running 7-Zip", () => {
+  test("a password with a line break is refused before 7-Zip runs: it would keep only the first line", async () => {
+    const ran = join(root, `ran-${n++}`);
+    const bin = script(`  *) touch "${ran}" ;;`);
+    await expect(createSevenZip(bin, ["/x"], join(root, "a.7z"), "7z", "first\nsecond")).rejects.toThrow("line break");
+    await expect(extractSevenZip(bin, "/a.7z", "a.7z", root, "a\rb")).rejects.toThrow("line break");
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  test("a test of the password that tested no file is not taken as proof", async () => {
+    const entries: ArchiveEntry[] = [{ name: "part_two.txt", size: 3, type: "file", encrypted: true }];
+    const nothing = script('  t) echo "No files to process"; echo "Everything is Ok" ;;');
+    expect(await passwordOpens(nothing, "/a.7z", entries, "any")).toBeNull();
+    expect(await passwordOpens(script("  t) exit 2 ;;"), "/a.7z", entries, "any")).toBe(false);
+    expect(await passwordOpens(script('  t) echo "Everything is Ok" ;;'), "/a.7z", entries, "any")).toBe(true);
+  });
+
+  test("a cancel stops 7-Zip part way, and says so", async () => {
+    // exec: one process, as 7-Zip is, so the kill reaches what holds its output.
+    const bin = script("  a) exec sleep 30 ;;");
+    const abort = new AbortController();
+    const started = Date.now();
+    setTimeout(() => abort.abort(), 150);
+    await expect(createSevenZip(bin, ["/x"], join(root, "slow.7z"), "7z", null, abort.signal)).rejects.toThrow("Cancelled");
+    expect(Date.now() - started).toBeLessThan(5000);
+    // Already cancelled: 7-Zip is not started at all.
+    const ran = join(root, `ran-${n++}`);
+    await expect(createSevenZip(script(`  a) touch "${ran}" ;;`), ["/x"], join(root, "b.7z"), "7z", null, abort.signal)).rejects.toThrow("Cancelled");
+    expect(existsSync(ran)).toBe(false);
+  });
+});
+
 describe("parseSlt", () => {
   test("reads each entry's path, size, type and whether it is encrypted, after the archive's own block", () => {
     const text = [
@@ -164,6 +205,53 @@ describe("which 7-Zip is used", () => {
 });
 
 describe.skipIf(!has7z)("with 7-Zip installed", () => {
+  test("it is run by its full path, the file the lookup accepted", async () => {
+    forgetSevenZip();
+    expect((await sevenZipBinary())?.startsWith("/")).toBe(true);
+  });
+
+  test("a zip entry named like a glob is read as itself to test the password", async () => {
+    const { dir } = await album();
+    await Bun.write(join(dir, "a[1].txt"), "secret");
+    const made = await compressArchive(ctx, [join(dir, "a[1].txt")], dir, DEFAULT_ARCHIVE_LIMITS, "/", "zip", "right");
+    expect((await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, "wrong")).passwordOk).toBe(false);
+    expect((await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, "right")).passwordOk).toBe(true);
+  });
+
+  test("the password is tested only within extraction's limits", async () => {
+    const { dir, src } = await album();
+    for (const format of ["zip", "7z"] as const) {
+      const made = await compressArchive(ctx, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", format, format === "7z" ? null : "pw");
+      // A 7z made here hides its names behind the password; this one is made with them visible.
+      const archive = format === "zip" ? made : join(dir, "visible.7z");
+      if (format === "7z") {
+        const proc = Bun.spawn([commands.locate("sevenzip")!, "a", "-t7z", "-mhe=off", "-p", "-bd", "--", archive, src], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+        proc.stdin.write("pw\npw\n");
+        await proc.stdin.end();
+        expect(await proc.exited).toBe(0);
+      }
+      await expect(probeArchive(archive, "/", { ...DEFAULT_ARCHIVE_LIMITS, maxBytes: 1 }, "pw")).rejects.toThrow("more than the limit");
+      await expect(probeArchive(archive, "/", { ...DEFAULT_ARCHIVE_LIMITS, maxEntries: 1 }, "pw")).rejects.toThrow("more than the limit");
+      // With no password it still only says that one is needed.
+      expect((await probeArchive(archive, "/", { ...DEFAULT_ARCHIVE_LIMITS, maxBytes: 1 }, null)).needsPassword).toBe(true);
+    }
+  });
+
+  test("a 7z or a zip with a password holds no more entries than one may extract", async () => {
+    const { dir, src } = await album();
+    for (const [format, password] of [["7z", null], ["zip", "pw"]] as const) {
+      await expect(compressArchive(ctx, [src], dir, { ...DEFAULT_ARCHIVE_LIMITS, maxEntries: 3 }, "/", format, password)).rejects.toThrow("More than the limit");
+    }
+    expect(readdirSync(dir).sort()).toEqual(["Album", "out"]);
+  });
+
+  test("a cancel at the commit point leaves no staged archive and no workspace behind", async () => {
+    const { dir, src } = await album();
+    const cancelled = { ...ctx, commit: () => { throw new Error("Cancelled"); } };
+    await expect(compressArchive(cancelled, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", "7z", null)).rejects.toThrow("Cancelled");
+    expect(readdirSync(dir).sort()).toEqual(["Album", "out"]);
+  });
+
   test("a name with wildcard characters is a name: only the item chosen goes in", async () => {
     const { dir } = await album();
     await Bun.write(join(dir, "report?.txt"), "chosen");
@@ -205,7 +293,7 @@ describe.skipIf(!has7z)("with 7-Zip installed", () => {
     const { dir, src, out } = await album();
     const made = join(dir, "contents-only.7z");
     // Made by 7-Zip directly: anpan-os encrypts a 7z's names too, but archives from elsewhere may not.
-    const bin = Bun.which("7z") ?? Bun.which("7zz")!;
+    const bin = commands.locate("sevenzip")!;
     const proc = Bun.spawn([bin, "a", "-t7z", "-mhe=off", "-p", "-bd", "--", made, src], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
     proc.stdin.write("files-only\nfiles-only\n");
     await proc.stdin.end();

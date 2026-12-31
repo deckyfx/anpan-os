@@ -24,6 +24,7 @@ let probeGate: Promise<void> | null = null;
 let supportFails = false;
 let supportAsks = 0;
 const extractBodies: Record<string, unknown>[] = [];
+const compressBodies: Record<string, unknown>[] = [];
 const realFetch = globalThis.fetch;
 
 const entry = (dir: string, name: string, isDir = false) =>
@@ -49,6 +50,10 @@ beforeAll(() => {
 async function answer(input: Request | string | URL, init?: RequestInit): Promise<Response> {
   const req = input instanceof Request ? input : new Request(String(input), init);
   const url = new URL(req.url);
+  if (url.pathname === "/api/files/compress") {
+    compressBodies.push(await req.json() as Record<string, unknown>);
+    return Response.json({ error: "7-Zip is needed for a 7z archive or a password" }, { status: 422 });
+  }
   if (url.pathname === "/api/files/extract") {
     extractBodies.push(await req.json() as Record<string, unknown>);
     return Response.json({ job: nextJob }, { status: 202 });
@@ -291,4 +296,13 @@ test("a failed ask about 7-Zip is not kept as no 7-Zip: the next ask goes to the
   // Answered: kept, not asked again.
   await useFileStore.getState().loadArchiveSupport();
   expect(supportAsks).toBe(2);
+});
+
+test("a refused compress says why to its caller, into the folder it was asked for", async () => {
+  const { useFileStore } = await import("../src/public/app/stores/fileStore");
+  useFileStore.setState({ currentPath: "/elsewhere" });
+  compressBodies.length = 0;
+  // The password dialog stays open on this answer, with what was chosen.
+  expect(await useFileStore.getState().compress(["/arch/a.txt"], "7z", "pw", "/arch")).toContain("7-Zip is needed");
+  expect(compressBodies).toEqual([{ paths: ["/arch/a.txt"], dest: "/arch", format: "7z", password: "pw" }]);
 });

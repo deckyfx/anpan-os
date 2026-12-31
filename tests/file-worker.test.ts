@@ -588,6 +588,19 @@ describe("archives through the worker", () => {
     expect(await Bun.file(join(dest, "a (2).txt")).text()).toBe("from the archive");
   });
 
+  test("extract here in this process (a folder of root's): the result is the folder as named", async () => {
+    const archive = join(dest, "loose.zip");
+    await Bun.write(archive, makeZip([{ name: "x.txt", data: "x" }]));
+    const who = spyOn(client, "workerIdentityFor").mockResolvedValue(null);
+    try {
+      // Not the held folder's /proc name, nor anything under the folder.
+      expect(await extractAsOwner(fakeJob(), archive, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here")).toBe(dest);
+    } finally {
+      who.mockRestore();
+    }
+    expect(await Bun.file(join(dest, "x.txt")).text()).toBe("x");
+  });
+
   test("compress: the zip is written and named as in-process", async () => {
     const src = join(root, "music");
     mkdirSync(src);

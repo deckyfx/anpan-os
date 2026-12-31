@@ -88,8 +88,11 @@ export function applyMessage(p: TransferProgress, m: TransferMessage): TransferP
 }
 
 /** How far it has got: sources through (done or failed) out of all, and each count. */
-export function summarize(p: TransferProgress): { total: number; done: number; failed: number; through: number; active: TransferItem | null } {
+export function summarize(p: TransferProgress): {
+  total: number; done: number; failed: number; through: number; waiting: number; active: TransferItem | null;
+} {
   const done = p.items.filter(i => i.state === "done").length;
   const failed = p.items.filter(i => i.state === "failed").length;
-  return { total: p.items.length, done, failed, through: done + failed, active: p.items.find(i => i.state === "active") ?? null };
+  const waiting = p.items.filter(i => i.state === "waiting").length;
+  return { total: p.items.length, done, failed, through: done + failed, waiting, active: p.items.find(i => i.state === "active") ?? null };
 }

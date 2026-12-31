@@ -38,10 +38,10 @@
  * fails rather than replace a file that took its name meanwhile.
  */
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, readlink, realpath, rename, rm, rmdir, stat, statfs, chmod, link, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readlink, realpath, rename, rm, rmdir, stat, statfs, chmod, link, symlink, type FileHandle } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { totalmem } from "node:os";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative } from "node:path";
 import { JobError, type JobContext } from "./jobs";
 import { canonicalOf } from "./path-guard";
 import { renameNoReplace as kernelRenameNoReplace, type RenameNoReplaceResult } from "./rename-noreplace";
@@ -57,6 +57,8 @@ export interface ArchiveReporter {
   throwIfCancelled: JobContext["throwIfCancelled"];
   /** See {@link JobContext.commit}. */
   commit(): void | Promise<void>;
+  /** Aborted on a cancel: stops a 7-Zip run part way (see archive-7z). */
+  readonly signal?: AbortSignal;
 }
 
 export type ArchiveKind = "zip" | "tar" | "tar.gz" | "7z" | "rar";
@@ -1068,18 +1070,25 @@ async function publishExtracted(
     ctx.log(`Extracted ${counted} into ${basename(target)}`);
     return target;
   }
-  // One entry at a time, each under a free name. Not all-or-nothing: a failure part way
-  // leaves the entries already moved, and says how many.
+  // Each entry under a free name, decided for all of them first: a link to an entry that is
+  // renamed ("a.txt" beside an "a.txt" already here) is pointed at the new name, never left
+  // pointing at what was already in the folder. Then one entry at a time; not all-or-nothing:
+  // a failure part way leaves the entries already moved, and says how many.
   const entries = await readdir(work);
+  const isDir = new Map<string, boolean>();
+  for (const entry of entries) isDir.set(entry, (await lstat(join(work, entry))).isDirectory());
+  const names = freeNames(entries, isDir, new Set(await readdir(destDir)));
+  const renamed = new Map([...names].filter(([from, to]) => from !== to));
+  if (renamed.size > 0) await relink(work, renamed);
   let moved = 0;
   try {
     for (const entry of entries) {
       const path = join(work, entry);
-      if ((await lstat(path)).isDirectory()) {
-        await publishDir(path, destDir, entry, { log: line => ctx.log(line) });
+      const name = names.get(entry)!;
+      if (isDir.get(entry)) {
+        await publishDir(path, destDir, name, { log: line => ctx.log(line) });
       } else {
-        const dot = entry.lastIndexOf(".");
-        await publishFile(path, destDir, entry, dot > 0 ? entry.slice(dot) : "", { log: line => ctx.log(line) });
+        await publishFile(path, destDir, name, extensionOf(name), { log: line => ctx.log(line) });
       }
       moved++;
     }
@@ -1089,6 +1098,24 @@ async function publishExtracted(
   }
   ctx.log(`Extracted ${counted} into ${basename(destDir) || destDir}`);
   return destDir;
+}
+
+/**
+ * Count what `sources` hold (themselves, and everything in their folders, links not
+ * followed), and throw once that is more than `max`: the count stops there.
+ */
+async function countEntriesUpTo(sources: readonly string[], max: number, check: () => void): Promise<void> {
+  let count = 0;
+  const stack = [...sources];
+  while (stack.length) {
+    const path = stack.pop()!;
+    if (++count > max) throw new JobError(`More than the limit of ${max.toLocaleString("en")} files and folders`);
+    const info = await lstat(path).catch(() => null);
+    if (info?.isDirectory()) {
+      check();
+      for (const child of await readdir(path).catch(() => [] as string[])) stack.push(join(path, child));
+    }
+  }
 }
 
 /**
@@ -1106,10 +1133,17 @@ function forChild(path: string): string {
  * archive is refused before 7-Zip runs, whatever its version does with it.
  */
 export function entryThroughLink(entries: readonly ArchiveEntry[]): string | null {
-  const links = entries.filter(e => e.type === "symlink").map(e => e.name.replace(/\/+$/, ""));
-  if (links.length === 0) return null;
   // Compared without trailing slashes, so a link listed as "a/" is not found under itself.
-  return entries.find(e => { const n = e.name.replace(/\/+$/, ""); return links.some(l => n !== l && n.startsWith(`${l}/`)); })?.name ?? null;
+  const links = new Set(entries.filter(e => e.type === "symlink").map(e => e.name.replace(/\/+$/, "")));
+  if (links.size === 0) return null;
+  // Each entry's own folders, looked up: linear in the names, however many links there are.
+  for (const entry of entries) {
+    const parts = entry.name.replace(/\/+$/, "").split("/");
+    for (let depth = 1; depth < parts.length; depth++) {
+      if (links.has(parts.slice(0, depth).join("/"))) return entry.name;
+    }
+  }
+  return null;
 }
 
 /** The 7-Zip binary, or a JobError that says it is needed and where to get it. */
@@ -1117,6 +1151,67 @@ async function needSevenZip(what: string): Promise<string> {
   const bin = await sevenZipBinary();
   if (!bin) throw new JobError(`7-Zip is needed to ${what}; ${(await sevenZipProblem()) ?? "it is not installed"} (see System Doctor)`);
   return bin;
+}
+
+/** The extension `name` is numbered before ("a.txt" → "a (2).txt"), or "" for none. */
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot) : "";
+}
+
+/**
+ * The name each of `entries` takes in a folder holding `taken`: its own when that is free,
+ * else the first free "name (2)", "name (3)"… (before a file's extension), as publishDir and
+ * publishFile would pick, and never one another entry keeps or takes.
+ */
+export function freeNames(entries: readonly string[], isDir: ReadonlyMap<string, boolean>, taken: ReadonlySet<string>): Map<string, string> {
+  const used = new Set(taken);
+  const names = new Map<string, string>();
+  for (const entry of entries) if (!used.has(entry)) { names.set(entry, entry); used.add(entry); }
+  for (const entry of entries) {
+    if (names.has(entry)) continue;
+    const ext = isDir.get(entry) ? "" : extensionOf(entry);
+    const stem = ext ? entry.slice(0, -ext.length) : entry;
+    let n = 2;
+    while (used.has(`${stem} (${n})${ext}`)) n++;
+    const name = `${stem} (${n})${ext}`;
+    names.set(entry, name);
+    used.add(name);
+  }
+  return names;
+}
+
+/**
+ * Point every relative link under `work` that reaches into a renamed top entry at that entry's
+ * new name, as the entries will lie once moved out (a link inside a renamed folder counted
+ * from that folder's new name). Links reaching anything else are left as they are.
+ */
+async function relink(work: string, renamed: ReadonlyMap<string, string>): Promise<void> {
+  const final = (rel: string): string => {
+    const [first = "", ...rest] = rel.split("/");
+    return [renamed.get(first) ?? first, ...rest].join("/");
+  };
+  const stack = [""];
+  while (stack.length) {
+    const dir = stack.pop()!;
+    for (const child of await readdir(join(work, dir))) {
+      const rel = dir ? `${dir}/${child}` : child;
+      const info = await lstat(join(work, rel));
+      if (info.isDirectory()) { stack.push(rel); continue; }
+      if (!info.isSymbolicLink()) continue;
+      const target = await readlink(join(work, rel));
+      if (target.startsWith("/")) continue;
+      // Where the text leads, from the link's folder, within the extracted entries.
+      const reached = posix.normalize(posix.join(dir || ".", target));
+      if (reached === ".." || reached.startsWith("../")) continue;
+      if (!renamed.has(reached.split("/")[0]!)) continue;
+      const from = dir ? final(dir) : ".";
+      const pointed = posix.relative(from, final(reached)) || ".";
+      if (pointed === target) continue;
+      await rm(join(work, rel));
+      await symlink(pointed, join(work, rel));
+    }
+  }
 }
 
 /** A JobError unless the 7-Zip in use can decode RAR (see hasRarDecoder). */
@@ -1145,7 +1240,7 @@ async function extractWithSevenZip(
   await handle.close();
 
   ctx.step("Reading the archive's index");
-  const { entries } = await listSevenZip(bin, archive, name, password);
+  const { entries } = await listSevenZip(bin, archive, name, password, ctx.signal);
   const { files, bytes, skipped } = checkEntries(name, entries, limits, password);
   const through = entryThroughLink(entries);
   if (through) throw new JobError(`${name} was refused: ${through} would be written through a link in the same archive`);
@@ -1162,7 +1257,7 @@ async function extractWithSevenZip(
   try {
     await mkdir(work);
     ctx.step(`Extracting ${plural(files, "file", "files")}`);
-    await extractSevenZip(bin, archive, name, forChild(work), password);
+    await extractSevenZip(bin, archive, name, forChild(work), password, ctx.signal);
     ctx.throwIfCancelled();
     return await publishExtracted(ctx, work, name, files, bytes, destDir, mode);
   } finally {
@@ -1199,6 +1294,8 @@ export async function probeArchive(archive: string, root: string, limits: Archiv
       // Listed with the password. Nothing in it encrypted: none was needed. Otherwise the
       // listing proved it if the index was encrypted, and one file must if not.
       if (!encrypted) return { kind, needsPassword: false, passwordOk: true };
+      // Held to extraction's limits before anything is decrypted on the request's behalf.
+      checkEntries(name, entries, limits, password);
       return { kind, needsPassword: true, passwordOk: await passwordOpens(bin, archive, entries, password) };
     } catch (err) {
       if (err instanceof PasswordError) return { kind, needsPassword: true, passwordOk: err.reason === "wrong" ? false : null };
@@ -1214,11 +1311,15 @@ export async function probeArchive(archive: string, root: string, limits: Archiv
     const encrypted = entries.filter(e => e.encrypted && e.type === "file");
     if (encrypted.length === 0) return { kind, needsPassword: false, passwordOk: password === null ? null : true };
     if (password === null) return { kind, needsPassword: true, passwordOk: null };
+    // Held to extraction's limits before anything is decrypted on the request's behalf.
+    checkEntries(name, entries, limits, password);
     // Bun decrypts only what it reads: reading the smallest encrypted file proves the password.
     const smallest = [...encrypted].sort((a, b) => a.size - b.size)[0]!;
     try {
-      await new Bun.Archive(file, { format: "zip", password }).files(smallest.name);
-      return { kind, needsPassword: true, passwordOk: true };
+      // files() takes a glob: the name is escaped to mean itself ("a[1].txt" would match
+      // nothing, "!x" everything). Not read after all: not proven either way.
+      const read = await new Bun.Archive(file, { format: "zip", password }).files(literalGlob(smallest.name));
+      return { kind, needsPassword: true, passwordOk: read.has(smallest.name) ? true : null };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "ERR_ZIP_INVALID_PASSWORD" || code === "ERR_ZIP_ENTRY_CORRUPT") return { kind, needsPassword: true, passwordOk: false };
@@ -1227,6 +1328,11 @@ export async function probeArchive(archive: string, root: string, limits: Archiv
   } finally {
     await handle.close();
   }
+}
+
+/** `name` as a glob that matches only itself, for Bun.Archive's files(). */
+export function literalGlob(name: string): string {
+  return name.replace(/[\\*?[\]{}!(),]/g, c => `\\${c}`);
 }
 
 /** How archive jobs reach their workspace. Changed only by tests. */
@@ -1379,7 +1485,7 @@ export async function compressArchive(
   const names = sources.map(s => basename(s));
   if (new Set(names).size !== names.length) throw new JobError("Two of the items have the same name");
   if (password !== null && format !== "zip" && format !== "7z") throw new JobError("Only a zip or a 7z archive can have a password");
-  if (createNeedsSevenZip(format, password)) return compressWithSevenZip(ctx, sources, names, destDir, root, format === "7z" ? "7z" : "zip", password);
+  if (createNeedsSevenZip(format, password)) return compressWithSevenZip(ctx, sources, names, destDir, limits, root, format === "7z" ? "7z" : "zip", password);
 
   ctx.step("Listing files");
   // A Map, turned into an object only at the end with Object.fromEntries, which defines
@@ -1486,7 +1592,8 @@ export async function compressArchive(
  * the root when it starts. Written in a workspace and published like the others.
  */
 async function compressWithSevenZip(
-  ctx: ArchiveReporter, sources: string[], names: string[], destDir: string, root: string, format: "7z" | "zip", password: string | null,
+  ctx: ArchiveReporter, sources: string[], names: string[], destDir: string, limits: ArchiveLimits, root: string,
+  format: "7z" | "zip", password: string | null,
 ): Promise<string> {
   const bin = await needSevenZip(format === "7z" ? "create a 7z archive" : "create a zip with a password");
   const canonicalRoot = canonicalOf(root);
@@ -1499,14 +1606,20 @@ async function compressWithSevenZip(
     // being written, from its workspace there.
     if (isUnder(canonicalDest, top)) throw new JobError(`${basename(source)} holds the folder the archive goes into; choose another folder`);
   }
+  // No more entries than an archive may have to be extracted here, as Bun's own formats.
+  ctx.step("Listing files");
+  await countEntriesUpTo(sources, limits.maxEntries, () => ctx.throwIfCancelled());
   const ext = CREATE_EXT[format];
   const outName = sources.length === 1 ? `${names[0]}${ext}` : `Archive${ext}`;
   const ws = await makeWorkspace(destDir, ".anpan-zip-");
   try {
-    // 7-Zip adds an extension of its own to a name without one: the staged name has it.
-    const staged = join(ws.path, `out${ext}`);
+    // In the workspace's `out`, which its disposal clears whatever happens: 7-Zip adds an
+    // extension of its own to a name without one, so the staged name has it.
+    const outDir = join(ws.path, "out");
+    await mkdir(outDir, { mode: 0o700 });
+    const staged = join(outDir, `archive${ext}`);
     ctx.step(`Compressing ${plural(sources.length, "item", "items")} into ${outName}${password !== null ? ", with a password" : ""}`);
-    await createSevenZip(bin, sources, forChild(staged), format, password);
+    await createSevenZip(bin, sources, forChild(staged), format, password, ctx.signal);
     ctx.throwIfCancelled();
     await ctx.commit();
     const out = await publishFile(staged, destDir, outName, ext, { log: line => ctx.log(line) });

@@ -20,7 +20,7 @@ describe("the dialog's state", () => {
     expect(p.items.map(i => [i.name, i.isDir, i.ext, i.state])).toEqual([
       ["a.mp4", false, "mp4", "waiting"], ["Folder", true, "", "waiting"], ["b.TXT", false, "txt", "waiting"],
     ]);
-    expect(summarize(p)).toMatchObject({ total: 3, done: 0, failed: 0, through: 0, active: null });
+    expect(summarize(p)).toMatchObject({ total: 3, done: 0, failed: 0, through: 0, waiting: 3, active: null });
   });
 
   test("a source goes active, then done; a failure takes the error that came before it", () => {
@@ -38,7 +38,8 @@ describe("the dialog's state", () => {
     expect(p.pendingError).toBeNull();
     // The file in progress follows the log, and clears when the next source starts.
     expect(seen).toEqual([null, "a/clip.mp4", "a/clip.mp4", "a/clip.mp4", "a/clip.mp4", null]);
-    expect(summarize(p)).toMatchObject({ total: 3, done: 1, failed: 1, through: 2 });
+    // Through: done or failed; the active one is neither, nor waiting.
+    expect(summarize(p)).toMatchObject({ total: 3, done: 1, failed: 1, through: 2, waiting: 0 });
     expect(summarize(p).active?.path).toBe("/s/c");
   });
 
@@ -73,7 +74,8 @@ describe("the routes say when each source starts and ends", () => {
     const text = await res.text();
     return text.split("\n").filter(l => l.startsWith("data: ")).map(l => JSON.parse(l.slice(6)) as TransferMessage & { ok?: boolean; end?: boolean });
   }
-  const states = (msgs: { item?: string; state?: string }[]) => msgs.filter(m => m.item).map(m => `${m.item!.slice(m.item!.lastIndexOf("/") + 1)}:${m.state}`);
+  /** Each item event as `<path>:<state>`, the path whole: the dialog matches items by it. */
+  const states = (msgs: { item?: string; state?: string }[]) => msgs.filter(m => m.item).map(m => `${m.item}:${m.state}`);
 
   /** A fresh folder with a source folder holding a file and a folder, and an empty destination. */
   async function setup() {
@@ -88,7 +90,8 @@ describe("the routes say when each source starts and ends", () => {
   test("a copy: each source starts and is done; a missing one fails after its error; the end comes last", async () => {
     const dir = await setup();
     const msgs = await run("copy", [join(dir, "src/a.txt"), join(dir, "src/gone"), join(dir, "src/Folder")], join(dir, "dst"));
-    expect(states(msgs)).toEqual(["a.txt:start", "a.txt:done", "gone:failed", "Folder:start", "Folder:done"]);
+    const [a, missing, folder] = [join(dir, "src/a.txt"), join(dir, "src/gone"), join(dir, "src/Folder")];
+    expect(states(msgs)).toEqual([`${a}:start`, `${a}:done`, `${missing}:failed`, `${folder}:start`, `${folder}:done`]);
     const gone = msgs.findIndex(m => m.item?.endsWith("/gone"));
     expect(msgs[gone - 1]?.error).toContain("Source no longer exists");
     expect(msgs.at(-1)?.end).toBe(true);
@@ -98,7 +101,8 @@ describe("the routes say when each source starts and ends", () => {
   test("a move on one disk: each source starts and is done, and leaves its folder", async () => {
     const dir = await setup();
     const msgs = await run("move", [join(dir, "src/a.txt"), join(dir, "src/Folder")], join(dir, "dst"));
-    expect(states(msgs)).toEqual(["a.txt:start", "a.txt:done", "Folder:start", "Folder:done"]);
+    const [a, folder] = [join(dir, "src/a.txt"), join(dir, "src/Folder")];
+    expect(states(msgs)).toEqual([`${a}:start`, `${a}:done`, `${folder}:start`, `${folder}:done`]);
     expect(msgs.some(m => m.ok)).toBe(true);
     expect(existsSync(join(dir, "src", "a.txt"))).toBe(false);
     expect(existsSync(join(dir, "dst", "a.txt"))).toBe(true);

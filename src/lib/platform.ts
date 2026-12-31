@@ -80,6 +80,19 @@ export const EXTRA_BIN_DIRS: string[] = IS_MACOS
  */
 export const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+/**
+ * Where 7-Zip is looked up. It runs as root on archives anywhere under the files root, so
+ * besides the system folders only where an administrator installs it: /usr/local/bin
+ * (7-zip.org's own build) and, on macOS, Homebrew's bin (`brew install sevenzip`), the same
+ * folder the Homebrew tools anpan-os already runs (Docker's CLI, ffmpeg) come from, and
+ * trusted as those are.
+ */
+export const ADMIN_TOOL_PATH = [
+  SYSTEM_PATH,
+  ...(BREW_PREFIX ? [join(BREW_PREFIX, "bin")] : []),
+  "/usr/local/bin",
+].filter((dir, i, all) => all.indexOf(dir) === i).join(":");
+
 // ─── Filesystem layout ───────────────────────────────────────────────────────
 
 /**
