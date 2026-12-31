@@ -45,7 +45,7 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { JobError, type JobContext } from "./jobs";
 import { canonicalOf } from "./path-guard";
 import { renameNoReplace as kernelRenameNoReplace, type RenameNoReplaceResult } from "./rename-noreplace";
-import { PasswordError, createSevenZip, extractSevenZip, listSevenZip, passwordOpens, sevenZipBinary } from "./archive-7z";
+import { PasswordError, createSevenZip, extractSevenZip, listSevenZip, passwordOpens, sevenZipBinary, sevenZipProblem } from "./archive-7z";
 
 /**
  * What a compress or extract reports to: a job's context, a file worker's link back to the
@@ -1066,10 +1066,22 @@ function forChild(path: string): string {
   return path.startsWith("/proc/self/") ? `/proc/${process.pid}/${path.slice("/proc/self/".length)}` : path;
 }
 
+/**
+ * The first entry that lies under one of the archive's own links (a link `a`, then `a/x`), or
+ * null. Extracted, it would be written through that link, which may lead anywhere: such an
+ * archive is refused before 7-Zip runs, whatever its version does with it.
+ */
+export function entryThroughLink(entries: readonly ArchiveEntry[]): string | null {
+  const links = entries.filter(e => e.type === "symlink").map(e => e.name.replace(/\/+$/, ""));
+  if (links.length === 0) return null;
+  // Compared without trailing slashes, so a link listed as "a/" is not found under itself.
+  return entries.find(e => { const n = e.name.replace(/\/+$/, ""); return links.some(l => n !== l && n.startsWith(`${l}/`)); })?.name ?? null;
+}
+
 /** The 7-Zip binary, or a JobError that says it is needed and where to get it. */
 async function needSevenZip(what: string): Promise<string> {
   const bin = await sevenZipBinary();
-  if (!bin) throw new JobError(`7-Zip is needed to ${what}; it is not installed (see System Doctor)`);
+  if (!bin) throw new JobError(`7-Zip is needed to ${what}; ${(await sevenZipProblem()) ?? "it is not installed"} (see System Doctor)`);
   return bin;
 }
 
@@ -1094,6 +1106,8 @@ async function extractWithSevenZip(
   ctx.step("Reading the archive's index");
   const { entries } = await listSevenZip(bin, archive, name, password);
   const { files, bytes, skipped } = checkEntries(name, entries, limits, password);
+  const through = entryThroughLink(entries);
+  if (through) throw new JobError(`${name} was refused: ${through} would be written through a link in the same archive`);
   ctx.log(`${name}: ${plural(files, "file", "files")}, ${formatBytes(bytes)}`);
   if (skipped) ctx.log(`${plural(skipped, "special file", "special files")} will not be kept`);
   const free = await diskSpace.free(destDir);
@@ -1434,10 +1448,14 @@ async function compressWithSevenZip(
 ): Promise<string> {
   const bin = await needSevenZip(format === "7z" ? "create a 7z archive" : "create a zip with a password");
   const canonicalRoot = canonicalOf(root);
+  const canonicalDest = await realpath(destDir);
   for (const source of sources) {
     const top = join(await realpath(dirname(source)), basename(source));
     if (!isUnder(top, canonicalRoot)) throw new JobError(`${basename(source)} is no longer inside the file manager's root`);
     if (!(await lstat(top).catch(() => null))) throw new JobError(`${basename(source)} no longer exists`);
+    // 7-Zip walks the items itself: one holding the destination would take in the archive
+    // being written, from its workspace there.
+    if (isUnder(canonicalDest, top)) throw new JobError(`${basename(source)} holds the folder the archive goes into; choose another folder`);
   }
   const ext = CREATE_EXT[format];
   const outName = sources.length === 1 ? `${names[0]}${ext}` : `Archive${ext}`;

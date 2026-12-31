@@ -1161,9 +1161,10 @@ export const useFileStore = create<FileState>((set, get) => ({
   loadArchiveSupport: async () => {
     if (get().archiveSupport) return;
     try {
-      const { data } = await api.api.files["archive-support"].get();
-      const sevenZip = (data as { sevenZip?: unknown } | null)?.sevenZip === true;
-      set({ archiveSupport: { sevenZip } });
+      const { data, error } = await api.api.files["archive-support"].get();
+      const sevenZip = (data as { sevenZip?: unknown } | null)?.sevenZip;
+      // Kept only when the server answered: a failed ask is asked again the next time.
+      if (!error && typeof sevenZip === "boolean") set({ archiveSupport: { sevenZip } });
     } catch {
       // Not known: the menu offers what Bun does on its own.
     }
@@ -1181,6 +1182,8 @@ export const useFileStore = create<FileState>((set, get) => ({
     const pending = get().archivePassword;
     if (!pending) return null;
     const probe = await probeAnswer(pending.entry.path, password);
+    // Cancelled (or another archive asked) while the password was checked: nothing more.
+    if (get().archivePassword !== pending) return null;
     if ("error" in probe) return probe.error;
     if (probe.passwordOk === false) return "Wrong password";
     set({ archivePassword: null });

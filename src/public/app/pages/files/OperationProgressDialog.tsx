@@ -115,17 +115,19 @@ function TransferBody({ transfer, logs, done, error }: { transfer: TransferProgr
 
 /** One source: its icon and name, and where it is. */
 function ItemRow({ item, done }: { item: TransferItem; done: boolean }) {
-  // A source still waiting when the operation is over was never reached.
-  const state = done && (item.state === "waiting" || item.state === "active") ? "missed" : item.state;
+  // Over with a source still waiting: it was never reached. One still under way: the stream
+  // ended mid-way, and how much of it went is not known.
+  const state = done && item.state === "waiting" ? "missed" : done && item.state === "active" ? "unknown" : item.state;
   const badge = {
     waiting: <span className="inline-flex items-center gap-1 text-xs text-gray-500"><CircleDashed size={13} aria-hidden="true" /> Waiting</span>,
     active:  <span className="inline-flex items-center gap-1 text-xs text-blue-400"><Loader2 size={13} className="animate-spin" aria-hidden="true" /> Working</span>,
     done:    <span className="inline-flex items-center gap-1 text-xs text-green-500"><Check size={13} aria-hidden="true" /> Done</span>,
     failed:  <span className="inline-flex items-center gap-1 text-xs text-red-400"><X size={13} aria-hidden="true" /> Failed</span>,
     missed:  <span className="inline-flex items-center gap-1 text-xs text-gray-500"><CircleDashed size={13} aria-hidden="true" /> Not reached</span>,
+    unknown: <span className="inline-flex items-center gap-1 text-xs text-amber-400"><AlertTriangle size={13} aria-hidden="true" /> Unknown — check the folder</span>,
   }[state];
   return (
-    <li className={`px-3 py-2 ${state === "active" ? "bg-blue-950/30" : state === "failed" ? "bg-red-950/20" : ""}`}>
+    <li className={`px-3 py-2 ${state === "active" ? "bg-blue-950/30" : state === "failed" ? "bg-red-950/20" : state === "unknown" ? "bg-amber-950/20" : ""}`}>
       <div className="flex items-center gap-2.5">
         <FileIcon entry={item as unknown as FileEntry} />
         <span className={`min-w-0 flex-1 text-sm break-words ${state === "waiting" || state === "missed" ? "text-gray-400" : "text-gray-100"}`}>{item.name}</span>

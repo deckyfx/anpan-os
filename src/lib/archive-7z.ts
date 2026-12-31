@@ -23,9 +23,63 @@ export type SevenZipKind = "7z" | "rar";
 /** The formats an archive is created in through 7-Zip. */
 export type SevenZipFormat = "7z" | "zip";
 
-/** The 7-Zip binary, or null when it is not installed. */
+/**
+ * The oldest 7-Zip used. Before 25.01 it could write a file through a symlink the same archive
+ * had just created (a link `a -> /etc`, then a file `a/x`), and older builds (p7zip) list
+ * names with newlines in them as they are, which would let a name pass for listing lines.
+ */
+/** A 7-Zip version: 26.00 is `{ major: 26, minor: 0 }`. */
+export interface SevenZipVersion { major: number; minor: number }
+
+export const MIN_SEVEN_ZIP: SevenZipVersion = { major: 25, minor: 1 };
+
+/** The version in 7-Zip's banner ("7-Zip 26.00 (x64) : …", "7-Zip (z) 26.00", p7zip's "7-Zip [64] 16.02"), or null. */
+export function sevenZipVersion(banner: string): SevenZipVersion | null {
+  const m = banner.match(/7-Zip(?: \(\w\)| \[\d+\])? (\d+)\.(\d+)/);
+  return m ? { major: Number(m[1]), minor: Number(m[2]) } : null;
+}
+
+/** Whether `v` is at least MIN_SEVEN_ZIP. */
+export function sevenZipNewEnough(v: SevenZipVersion | null): boolean {
+  return v !== null && (v.major > MIN_SEVEN_ZIP.major || (v.major === MIN_SEVEN_ZIP.major && v.minor >= MIN_SEVEN_ZIP.minor));
+}
+
+/** What 7-Zip on this machine is: its binary and version, or why it is not used. Asked once. */
+let found: Promise<{ bin: string | null; problem: string | null }> | null = null;
+
+async function findSevenZip(): Promise<{ bin: string | null; problem: string | null }> {
+  const bin = await commands.which("sevenzip");
+  if (!bin) return { bin: null, problem: null };
+  let banner: string;
+  try {
+    const proc = Bun.spawn([bin], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "", LC_ALL: "C" } });
+    [banner] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  } catch {
+    // Listed but not runnable: as if it were not there.
+    return { bin: null, problem: "7-Zip is installed but could not be run" };
+  }
+  const version = sevenZipVersion(banner);
+  if (sevenZipNewEnough(version)) return { bin, problem: null };
+  const shown = (v: SevenZipVersion): string => `${v.major}.${String(v.minor).padStart(2, "0")}`;
+  const have = version ? shown(version) : "an unknown version";
+  return { bin: null, problem: `7-Zip ${shown(MIN_SEVEN_ZIP)} or newer is needed; this machine has ${have}` };
+}
+
+/** The 7-Zip binary, or null when it is not installed or too old to trust (see MIN_SEVEN_ZIP). */
 export async function sevenZipBinary(): Promise<string | null> {
-  return (await commands.which("sevenzip")) ?? null;
+  found ??= findSevenZip();
+  return (await found).bin;
+}
+
+/** Why 7-Zip is not used although it is installed (too old), or null. */
+export async function sevenZipProblem(): Promise<string | null> {
+  found ??= findSevenZip();
+  return (await found).problem;
+}
+
+/** Forget what was found (tests, or 7-Zip installed meanwhile). */
+export function forgetSevenZip(): void {
+  found = null;
 }
 
 /** What one run of 7-Zip said. */
@@ -101,7 +155,7 @@ export function parseSlt(text: string): ArchiveEntry[] {
  * PasswordError, "required" with none given and "wrong" with the wrong one.
  */
 export async function listSevenZip(bin: string, archive: string, name: string, password: string | null): Promise<{ entries: ArchiveEntry[]; encrypted: boolean }> {
-  const out = await run7z(bin, ["l", "-slt", "-bd", "--", archive], password);
+  const out = await run7z(bin, ["l", "-slt", "-bd", "-spd", "--", archive], password);
   if (out.code !== 0) {
     const trouble = passwordTrouble(`${out.stdout}\n${out.stderr}`, password !== null);
     if (trouble) throw new PasswordError(trouble, name);
@@ -118,13 +172,13 @@ export async function listSevenZip(bin: string, archive: string, name: string, p
 export async function passwordOpens(bin: string, archive: string, entries: ArchiveEntry[], password: string): Promise<boolean> {
   const smallest = entries.filter(e => e.encrypted && e.type === "file").sort((a, b) => a.size - b.size)[0];
   if (!smallest) return true;
-  const out = await run7z(bin, ["t", "-bd", "--", archive, smallest.name], password);
+  const out = await run7z(bin, ["t", "-bd", "-spd", "--", archive, smallest.name], password);
   return out.code === 0;
 }
 
 /** Extract `archive` into the empty folder `out`, links as links. */
 export async function extractSevenZip(bin: string, archive: string, name: string, out: string, password: string | null): Promise<void> {
-  const res = await run7z(bin, ["x", `-o${out}`, "-snl", "-y", "-bd", "--", archive], password);
+  const res = await run7z(bin, ["x", `-o${out}`, "-snl", "-y", "-bd", "-spd", "--", archive], password);
   if (res.code === 0) return;
   const text = `${res.stdout}\n${res.stderr}`;
   if (/No space left|Disk full/i.test(text)) throw new JobError("The disk is full");
@@ -139,7 +193,8 @@ export async function extractSevenZip(bin: string, archive: string, name: string
  * Each source keeps its own name at the top of the archive. Links are stored as links.
  */
 export async function createSevenZip(bin: string, sources: string[], out: string, format: SevenZipFormat, password: string | null): Promise<void> {
-  const args = ["a", `-t${format}`, "-snl", "-bd", "-y"];
+  // -spd: names are names, never wildcards ("report?.txt" must not take in "report1.txt").
+  const args = ["a", `-t${format}`, "-snl", "-bd", "-y", "-spd"];
   if (password !== null) {
     // "-p" with no value: 7-Zip asks for the password (twice) on standard input.
     args.push("-p", format === "7z" ? "-mhe=on" : "-mem=AES256");

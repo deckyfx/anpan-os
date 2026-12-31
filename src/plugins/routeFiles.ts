@@ -10,7 +10,7 @@ import { resolveEntryWithin, resolveWithin } from "../lib/path-guard";
 import { bins, commands } from "../lib/commands";
 import { ARCHIVE_KINDS, jobs, type JobSummary } from "../lib/jobs";
 import { DEFAULT_ARCHIVE_LIMITS, archiveKind, createNeedsSevenZip, extractNeedsSevenZip, probeArchive, type CreateFormat } from "../lib/archives";
-import { sevenZipBinary } from "../lib/archive-7z";
+import { sevenZipBinary, sevenZipProblem } from "../lib/archive-7z";
 import { compressAsOwner, extractAsOwner } from "../lib/file-worker/as-owner";
 import { parseFile } from "music-metadata";
 import NodeID3 from "node-id3";
@@ -752,7 +752,7 @@ export function filesPlugin(jwtSecret: string) {
         set.status = 422; return { error: "Only a zip or a 7z archive can have a password" };
       }
       if (createNeedsSevenZip(format, password) && !(await sevenZipBinary())) {
-        set.status = 422; return { error: "7-Zip is needed for a 7z archive or a password; it is not installed (see System Doctor)" };
+        set.status = 422; return { error: `7-Zip is needed for a 7z archive or a password; ${(await sevenZipProblem()) ?? "it is not installed"} (see System Doctor)` };
       }
       const what = names.length === 1 ? names[0] : `${names.length} items`;
       return startArchiveJob(set, () => jobs.start(
@@ -788,7 +788,7 @@ export function filesPlugin(jwtSecret: string) {
         set.status = 422; return { error: "Only zip, tar, tar.gz, tgz, 7z and rar archives can be extracted" };
       }
       if (extractNeedsSevenZip(kind) && !(await sevenZipBinary())) {
-        set.status = 422; return { error: "7-Zip is needed to extract a 7z or rar archive; it is not installed (see System Doctor)" };
+        set.status = 422; return { error: `7-Zip is needed to extract a 7z or rar archive; ${(await sevenZipProblem()) ?? "it is not installed"} (see System Doctor)` };
       }
       const password = body.password ? body.password : null;
       if (!(await stat(dest).catch(() => null))?.isDirectory()) {
@@ -808,7 +808,7 @@ export function filesPlugin(jwtSecret: string) {
      * GET /api/files/archive-support — what the archive menu may offer: 7-Zip installed or
      * not decides RAR and 7z, and archives with a password.
      */
-    .get("/archive-support", async () => ({ sevenZip: (await sevenZipBinary()) !== null }), {
+    .get("/archive-support", async () => ({ sevenZip: (await sevenZipBinary()) !== null, problem: await sevenZipProblem() }), {
       detail: { summary: "Which archive formats this server can extract and create" },
     })
 
@@ -822,7 +822,8 @@ export function filesPlugin(jwtSecret: string) {
       try { archive = guardPath(body.path); } catch { return forbidden(); }
       if (!(await stat(archive).catch(() => null))?.isFile()) return notFound();
       try {
-        return await probeArchive(archive, config.filesRoot, DEFAULT_ARCHIVE_LIMITS, body.password ? body.password : null);
+        // The limits extraction uses, so the probe never refuses what extraction would allow.
+        return await probeArchive(archive, config.filesRoot, { ...DEFAULT_ARCHIVE_LIMITS, maxBytes: config.extractMaxBytes }, body.password ? body.password : null);
       } catch (err) {
         set.status = 422;
         return { error: err instanceof Error ? err.message : String(err) };

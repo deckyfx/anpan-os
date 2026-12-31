@@ -2,8 +2,8 @@ import { test, expect, describe, beforeAll, afterAll, afterEach, spyOn } from "b
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PasswordError, parseSlt } from "../src/lib/archive-7z";
-import { DEFAULT_ARCHIVE_LIMITS, compressArchive, extractArchive, probeArchive } from "../src/lib/archives";
+import { PasswordError, forgetSevenZip, parseSlt, sevenZipNewEnough, sevenZipVersion } from "../src/lib/archive-7z";
+import { DEFAULT_ARCHIVE_LIMITS, compressArchive, entryThroughLink, extractArchive, probeArchive } from "../src/lib/archives";
 import { commands } from "../src/lib/commands";
 import { createTestClient, errMsg, loginAs } from "./helpers";
 
@@ -53,7 +53,52 @@ describe("parseSlt", () => {
   });
 });
 
+describe("which 7-Zip is used", () => {
+  test("the version is read from each banner: 7-Zip's, 7zz's and p7zip's", () => {
+    expect(sevenZipVersion("7-Zip 26.00 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-02-12")).toEqual({ major: 26, minor: 0 });
+    expect(sevenZipVersion("7-Zip (z) 24.09 (arm64) : Copyright (c) 1999-2024 Igor Pavlov")).toEqual({ major: 24, minor: 9 });
+    expect(sevenZipVersion("7-Zip [64] 16.02 : Copyright (c) 1999-2016 Igor Pavlov : 2016-05-21\np7zip Version 16.02")).toEqual({ major: 16, minor: 2 });
+    expect(sevenZipVersion("something else")).toBeNull();
+  });
+
+  test("25.01 and newer are used; older ones (which could write through an archive's own link) are not", () => {
+    expect(sevenZipNewEnough({ major: 25, minor: 1 })).toBe(true);
+    expect(sevenZipNewEnough({ major: 26, minor: 0 })).toBe(true);
+    expect(sevenZipNewEnough({ major: 25, minor: 0 })).toBe(false);
+    expect(sevenZipNewEnough({ major: 16, minor: 2 })).toBe(false);
+    expect(sevenZipNewEnough(null)).toBe(false);
+  });
+
+  test("an entry under the archive's own link is found, so the archive can be refused", () => {
+    const file = (name: string) => ({ name, size: 1, type: "file" as const });
+    const link = (name: string) => ({ name, size: 0, type: "symlink" as const });
+    expect(entryThroughLink([link("a"), file("a/cron.d/x")])).toBe("a/cron.d/x");
+    expect(entryThroughLink([link("dir/a/"), file("dir/a/x")])).toBe("dir/a/x");
+    expect(entryThroughLink([link("a"), file("ab/x"), file("b")])).toBeNull();
+    expect(entryThroughLink([file("a/x")])).toBeNull();
+  });
+});
+
 describe.skipIf(!has7z)("with 7-Zip installed", () => {
+  test("a name with wildcard characters is a name: only the item chosen goes in", async () => {
+    const { dir } = await album();
+    await Bun.write(join(dir, "report?.txt"), "chosen");
+    await Bun.write(join(dir, "report1.txt"), "not chosen");
+    const made = await compressArchive(ctx, [join(dir, "report?.txt")], dir, DEFAULT_ARCHIVE_LIMITS, "/", "7z", null);
+    const out = join(dir, "out");
+    const folder = await extractArchive(ctx, made, out);
+    // One file at the top: published under the archive's stem, as a folder holding it.
+    expect(readdirSync(folder)).toEqual(["report?.txt"]);
+  });
+
+  test("an item holding the folder the archive goes into is refused, and nothing is left there", async () => {
+    const { dir, src } = await album();
+    const inside = join(src, "Disc 2");
+    await expect(compressArchive(ctx, [src], inside, DEFAULT_ARCHIVE_LIMITS, "/", "7z", null)).rejects.toThrow("holds the folder the archive goes into");
+    expect(readdirSync(inside)).toEqual(["02 Outro.txt"]);
+    void dir;
+  });
+
   test("a 7z with a password: its names are hidden too, the probe says so, the right password extracts it", async () => {
     const { dir, src, out } = await album();
     const made = await compressArchive(ctx, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", "7z", "s3cret pass");
@@ -129,6 +174,7 @@ describe.skipIf(!has7z)("with 7-Zip installed", () => {
 
 describe("Bun's own formats", () => {
   test("tar and tar.gz are written and read back by Bun, with no 7-Zip needed", async () => {
+    forgetSevenZip();
     const which = spyOn(commands, "which").mockResolvedValue(undefined);
     try {
       for (const format of ["tar", "tar.gz"] as const) {
@@ -141,10 +187,12 @@ describe("Bun's own formats", () => {
       }
     } finally {
       which.mockRestore();
+      forgetSevenZip();
     }
   });
 
   test("a password is only for a zip or a 7z, and needs 7-Zip; a 7z needs it too", async () => {
+    forgetSevenZip();
     const which = spyOn(commands, "which").mockResolvedValue(undefined);
     try {
       const { dir, src } = await album();
@@ -155,6 +203,7 @@ describe("Bun's own formats", () => {
       expect(readdirSync(dir).sort()).toEqual(["Album", "out"]);
     } finally {
       which.mockRestore();
+      forgetSevenZip();
     }
   });
 });
@@ -163,7 +212,8 @@ describe("routes", () => {
   let cookie: string;
   beforeAll(async () => { cookie = await loginAs(); });
   const stubs: { mockRestore(): void }[] = [];
-  afterEach(() => { while (stubs.length) stubs.pop()!.mockRestore(); });
+  // The lookup is cached: forgotten around each stub, so the stub is what it sees.
+  afterEach(() => { while (stubs.length) stubs.pop()!.mockRestore(); forgetSevenZip(); });
 
   async function call(method: "get" | "post", route: string, body?: unknown) {
     const files = createTestClient().api.files as unknown as Record<string, Record<string, (a?: unknown, b?: unknown) => Promise<{ data: unknown; error: { value: unknown } | null; status: number }>>>;
@@ -172,14 +222,20 @@ describe("routes", () => {
   }
 
   test("archive-support says whether 7-Zip is there", async () => {
+    forgetSevenZip();
     stubs.push(spyOn(commands, "which").mockResolvedValue(undefined));
-    expect((await call("get", "archive-support")).data).toEqual({ sevenZip: false });
+    expect((await call("get", "archive-support")).data).toEqual({ sevenZip: false, problem: null });
     stubs.pop()!.mockRestore();
-    stubs.push(spyOn(commands, "which").mockResolvedValue("/usr/bin/7z"));
-    expect((await call("get", "archive-support")).data).toEqual({ sevenZip: true });
+    forgetSevenZip();
+    // One too old (here: a program whose output names no 7-Zip version) is not used, and says why.
+    stubs.push(spyOn(commands, "which").mockResolvedValue(process.execPath));
+    const old = (await call("get", "archive-support")).data;
+    expect(old?.sevenZip).toBe(false);
+    expect(String(old?.problem)).toContain("or newer is needed");
   });
 
   test("without 7-Zip: a rar or 7z is refused at once, and so are a 7z or a password to compress", async () => {
+    forgetSevenZip();
     stubs.push(spyOn(commands, "which").mockResolvedValue(undefined));
     const { dir, src } = await album();
     await Bun.write(join(dir, "a.rar"), "Rar!");

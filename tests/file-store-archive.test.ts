@@ -19,6 +19,10 @@ const listCount = new Map<string, number>();
 let nextJob: JobSummary | null = null;
 /** Whether the fake archive needs a password ("open sesame"), and what each extract was asked with. */
 let locked = false;
+/** When set, the next probe waits for it; and whether archive-support fails, with how often it was asked. */
+let probeGate: Promise<void> | null = null;
+let supportFails = false;
+let supportAsks = 0;
 const extractBodies: Record<string, unknown>[] = [];
 const realFetch = globalThis.fetch;
 
@@ -49,8 +53,13 @@ async function answer(input: Request | string | URL, init?: RequestInit): Promis
     extractBodies.push(await req.json() as Record<string, unknown>);
     return Response.json({ job: nextJob }, { status: 202 });
   }
+  if (url.pathname === "/api/files/archive-support") {
+    supportAsks++;
+    return supportFails ? Response.json({ error: "busy" }, { status: 503 }) : Response.json({ sevenZip: true, problem: null });
+  }
   if (url.pathname === "/api/files/archive-probe") {
     const { password } = await req.json() as { password?: string };
+    if (probeGate) { const gate = probeGate; probeGate = null; await gate; }
     if (!locked) return Response.json({ kind: "zip", needsPassword: false, passwordOk: password === undefined ? null : true });
     return Response.json({ kind: "zip", needsPassword: true, passwordOk: password === undefined ? null : password === "open sesame" });
   }
@@ -225,4 +234,43 @@ test("an archive with no password extracts at once, with none sent", async () =>
   expect(useFileStore.getState().archivePassword).toBeNull();
   expect(extractBodies).toEqual([{ path: "/arch/plain.zip", dest: "/arch/out" }]);
   useFileStore.setState({ archiveJob: null });
+});
+
+test("cancelling while the password is checked starts nothing, and leaves a newer prompt alone", async () => {
+  const { useFileStore } = await import("../src/public/app/stores/fileStore");
+  const first = entry("/arch", "first.zip");
+  const second = entry("/arch", "second.zip");
+  useFileStore.setState({ currentPath: "/arch", archivePassword: { entry: first, dest: "/arch" } });
+  locked = true;
+  extractBodies.length = 0;
+  let release!: () => void;
+  probeGate = new Promise<void>(r => { release = r; });
+  try {
+    const checking = useFileStore.getState().unlockArchive("open sesame");
+    // Cancelled, then another archive asks, while the first password is being checked.
+    useFileStore.setState({ archivePassword: { entry: second, dest: "/arch" } });
+    release();
+    expect(await checking).toBeNull();
+    expect(extractBodies).toEqual([]);
+    expect(useFileStore.getState().archivePassword?.entry).toBe(second);
+  } finally {
+    release();
+    locked = false;
+    useFileStore.setState({ archivePassword: null });
+  }
+});
+
+test("a failed ask about 7-Zip is not kept as no 7-Zip: the next ask goes to the server again", async () => {
+  const { useFileStore } = await import("../src/public/app/stores/fileStore");
+  useFileStore.setState({ archiveSupport: null });
+  supportAsks = 0;
+  supportFails = true;
+  await useFileStore.getState().loadArchiveSupport();
+  expect(useFileStore.getState().archiveSupport).toBeNull();
+  supportFails = false;
+  await useFileStore.getState().loadArchiveSupport();
+  expect(useFileStore.getState().archiveSupport).toEqual({ sevenZip: true });
+  // Answered: kept, not asked again.
+  await useFileStore.getState().loadArchiveSupport();
+  expect(supportAsks).toBe(2);
 });
