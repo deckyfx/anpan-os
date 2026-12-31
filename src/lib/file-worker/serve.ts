@@ -6,7 +6,7 @@
  * runs in-process for folders of root's, and reports on stdout. Nothing here decides what
  * may be touched: that is the kernel's job, since the worker has only its user's rights.
  */
-import { compressToZip, extractArchive, type ArchiveReporter } from "../archives";
+import { compressArchive, extractArchive, type ArchiveReporter } from "../archives";
 import { EnvFileError, envTextOf, readEnvFileBytes, removeEnvFile, writeEnvFile } from "../env-files";
 import { JobError } from "../jobs";
 import { dropTo, identityProblem } from "./identity";
@@ -82,9 +82,9 @@ type Performed = Omit<Extract<WorkerMessage, { type: "result" }>, "type">;
 async function perform(request: WorkerRequest, reporter: WorkerReporter): Promise<Performed> {
   switch (request.op) {
     case "extract":
-      return { path: await extractArchive(reporter, request.archive, request.destDir, request.limits, request.root) };
+      return { path: await extractArchive(reporter, request.archive, request.destDir, request.limits, request.root, request.password) };
     case "compress":
-      return { path: await compressToZip(reporter, request.sources, request.destDir, request.limits, request.root) };
+      return { path: await compressArchive(reporter, request.sources, request.destDir, request.limits, request.root, request.format, request.password) };
     // The server may have gone (or given up) while the identity was checked; an env file
     // change it can no longer hear about is not started. One under way is not interrupted.
     case "write-env":

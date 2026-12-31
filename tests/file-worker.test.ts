@@ -107,7 +107,7 @@ describe("protocol", () => {
   test("a limit is any finite number from zero up (a size set in gigabytes is not whole bytes); an id is a whole number", () => {
     const limits = (maxBytes: number) => ({ maxEntries: 100, maxBytes, maxTarFileBytes: 1024 });
     const hello = (l: object, as: object = me) => JSON.stringify({
-      as, drop: false, request: { op: "extract", archive: "/a.zip", destDir: "/d", limits: l, root: "/" },
+      as, drop: false, request: { op: "extract", archive: "/a.zip", destDir: "/d", limits: l, root: "/", password: null },
     });
     // extract_max_gb = 0.1
     expect(parseHello(hello(limits(0.1 * 1024 ** 3)))).not.toBeNull();

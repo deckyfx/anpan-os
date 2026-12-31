@@ -1,0 +1,153 @@
+/**
+ * Archives through 7-Zip, for what Bun.Archive does not do: reading RAR and 7z, and writing
+ * an archive with a password (a 7z, or a zip with AES-256). Optional: without the `7z` binary
+ * (`7zz` on macOS), these formats are not offered, and Bun's own zip, tar and tar.gz remain.
+ *
+ * A password never goes on a command line, where any user on the machine could read it in
+ * the process list: 7-Zip asks for it on standard input when it needs it, and gets it there.
+ *
+ * Extraction lists the archive first (`7z l -slt`) and holds the listing to the same rules as
+ * Bun's own formats (see checkEntries in archives.ts): names that would land outside the
+ * folder, too many entries, too many bytes. Links are extracted as links (`-snl`), never
+ * followed, and the extracted tree goes through the same check after (sanitizeExtracted).
+ * Creating passes `-snl` too, so a link in a selection is stored as a link, never read
+ * through: as root, following one could take in files outside the files root.
+ */
+import { commands } from "./commands";
+import { JobError } from "./jobs";
+import type { ArchiveEntry } from "./archives";
+
+/** The archive formats 7-Zip extracts here, by file name. */
+export type SevenZipKind = "7z" | "rar";
+
+/** The formats an archive is created in through 7-Zip. */
+export type SevenZipFormat = "7z" | "zip";
+
+/** The 7-Zip binary, or null when it is not installed. */
+export async function sevenZipBinary(): Promise<string | null> {
+  return (await commands.which("sevenzip")) ?? null;
+}
+
+/** What one run of 7-Zip said. */
+interface Run { code: number; stdout: string; stderr: string }
+
+/**
+ * Run 7-Zip with `args`, giving it `password` on standard input should it ask. With no
+ * password its input is closed at once, so an archive that needs one fails at the prompt
+ * rather than waiting. `cwd` is where relative names start.
+ */
+async function run7z(bin: string, args: string[], password: string | null, cwd?: string, lines = 1): Promise<Run> {
+  const proc = Bun.spawn([bin, ...args], {
+    cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe",
+    // Fixed messages: they are matched below, and a translation would not match.
+    env: { PATH: process.env.PATH ?? "", LC_ALL: "C", LANG: "C" },
+  });
+  // Creating asks twice (the password, then again to confirm); listing and extracting once.
+  if (password !== null) proc.stdin.write(`${password}\n`.repeat(lines));
+  await proc.stdin.end();
+  const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  return { code, stdout, stderr };
+}
+
+/** The archive asked for a password it was not given, or the one given is wrong. */
+export class PasswordError extends JobError {
+  constructor(readonly reason: "required" | "wrong", name: string) {
+    super(reason === "required" ? `${name} is password-protected` : `Wrong password for ${name}`);
+  }
+}
+
+/**
+ * What 7-Zip's output says about the password, or null when the failure is about something
+ * else. Its prompt is printed whenever it asks, right or wrong; only with no password given
+ * does a prompt mean one was needed.
+ */
+function passwordTrouble(text: string, given: boolean): "required" | "wrong" | null {
+  if (/Wrong password|Cannot open encrypted archive|Data Error in encrypted file/i.test(text)) return given ? "wrong" : "required";
+  if (!given && /Enter password/i.test(text)) return "required";
+  return null;
+}
+
+/**
+ * The entries of a `7z l -slt` listing: one block of `Key = value` lines per entry, after a
+ * line of dashes. The first block before the dashes describes the archive itself.
+ */
+export function parseSlt(text: string): ArchiveEntry[] {
+  const at = text.indexOf("\n----------\n");
+  if (at === -1) return [];
+  const entries: ArchiveEntry[] = [];
+  for (const block of text.slice(at + 12).split(/\n\s*\n/)) {
+    const fields = new Map<string, string>();
+    for (const line of block.split("\n")) {
+      const eq = line.indexOf(" = ");
+      if (eq > 0) fields.set(line.slice(0, eq), line.slice(eq + 3));
+    }
+    const name = fields.get("Path");
+    if (name === undefined) continue;
+    const attrs = fields.get("Attributes") ?? "";
+    // The Unix mode follows the DOS letters ("A -rw-r--r--", "D drwxr-xr-x", "A lrwxrwxrwx").
+    const mode = attrs.split(" ").find(part => /^[-dlcbps][rwxstST-]{9}$/.test(part)) ?? "";
+    const isDir = fields.get("Folder") === "+" || mode.startsWith("d") || attrs.startsWith("D");
+    const isLink = mode.startsWith("l") || (fields.get("Symbolic Link") ?? "") !== "";
+    const type: ArchiveEntry["type"] = isDir ? "dir" : isLink ? "symlink" : mode !== "" && !mode.startsWith("-") ? "other" : "file";
+    const size = Number(fields.get("Size") ?? "0");
+    entries.push({ name, size: type === "file" && Number.isFinite(size) ? size : 0, type, encrypted: fields.get("Encrypted") === "+" });
+  }
+  return entries;
+}
+
+/**
+ * Every entry of `archive`, and whether it needs a password. An archive whose index itself is
+ * encrypted (a 7z made with encrypted headers) cannot be listed without one: that is a
+ * PasswordError, "required" with none given and "wrong" with the wrong one.
+ */
+export async function listSevenZip(bin: string, archive: string, name: string, password: string | null): Promise<{ entries: ArchiveEntry[]; encrypted: boolean }> {
+  const out = await run7z(bin, ["l", "-slt", "-bd", "--", archive], password);
+  if (out.code !== 0) {
+    const trouble = passwordTrouble(`${out.stdout}\n${out.stderr}`, password !== null);
+    if (trouble) throw new PasswordError(trouble, name);
+    throw new JobError(`Could not read ${name}: ${(out.stderr.trim() || out.stdout.trim()).split("\n").at(-1) ?? `7-Zip exited with ${out.code}`}`);
+  }
+  const entries = parseSlt(out.stdout);
+  return { entries, encrypted: entries.some(e => e.encrypted) };
+}
+
+/**
+ * Whether `password` opens `archive`: tested on its smallest encrypted file, the quickest
+ * proof. A listing alone does not tell, unless the index itself is encrypted.
+ */
+export async function passwordOpens(bin: string, archive: string, entries: ArchiveEntry[], password: string): Promise<boolean> {
+  const smallest = entries.filter(e => e.encrypted && e.type === "file").sort((a, b) => a.size - b.size)[0];
+  if (!smallest) return true;
+  const out = await run7z(bin, ["t", "-bd", "--", archive, smallest.name], password);
+  return out.code === 0;
+}
+
+/** Extract `archive` into the empty folder `out`, links as links. */
+export async function extractSevenZip(bin: string, archive: string, name: string, out: string, password: string | null): Promise<void> {
+  const res = await run7z(bin, ["x", `-o${out}`, "-snl", "-y", "-bd", "--", archive], password);
+  if (res.code === 0) return;
+  const text = `${res.stdout}\n${res.stderr}`;
+  if (/No space left|Disk full/i.test(text)) throw new JobError("The disk is full");
+  const trouble = passwordTrouble(text, password !== null);
+  if (trouble) throw new PasswordError(trouble, name);
+  throw new JobError(`Could not extract ${name}: ${(res.stderr.trim() || res.stdout.trim()).split("\n").at(-1) ?? `7-Zip exited with ${res.code}`}`);
+}
+
+/**
+ * Write `sources` into a new archive at `out`, in `format`, with `password` when given (a 7z
+ * then encrypts its index too, so even the names need the password; a zip uses AES-256).
+ * Each source keeps its own name at the top of the archive. Links are stored as links.
+ */
+export async function createSevenZip(bin: string, sources: string[], out: string, format: SevenZipFormat, password: string | null): Promise<void> {
+  const args = ["a", `-t${format}`, "-snl", "-bd", "-y"];
+  if (password !== null) {
+    // "-p" with no value: 7-Zip asks for the password (twice) on standard input.
+    args.push("-p", format === "7z" ? "-mhe=on" : "-mem=AES256");
+  }
+  const res = await run7z(bin, [...args, "--", out, ...sources], password, undefined, 2);
+  if (res.code !== 0) {
+    const text = `${res.stdout}\n${res.stderr}`;
+    if (/No space left|Disk full/i.test(text)) throw new JobError("The disk is full");
+    throw new JobError(`Could not write the archive: ${(res.stderr.trim() || res.stdout.trim()).split("\n").at(-1) ?? `7-Zip exited with ${res.code}`}`);
+  }
+}

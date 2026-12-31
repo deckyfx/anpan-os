@@ -17,7 +17,7 @@
 import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { compressToZip, extractArchive, workspaceOptions, type ArchiveLimits, type ArchiveReporter } from "../archives";
+import { compressArchive, extractArchive, workspaceOptions, type ArchiveLimits, type ArchiveReporter, type CreateFormat } from "../archives";
 import {
   EnvFileError, MAX_ENV_FILE_BYTES, assertEnvFileName, envTextOf, readEnvFileBytes, readEnvFileWithId, removeEnvFile, writeEnvFile,
   type FileId,
@@ -173,18 +173,19 @@ async function archiveAsOwner(
 
 /** {@link extractArchive}, done as the destination folder's owner. */
 export function extractAsOwner(
-  ctx: ArchiveJob, archive: string, destDir: string, limits: ArchiveLimits, root: string,
+  ctx: ArchiveJob, archive: string, destDir: string, limits: ArchiveLimits, root: string, password: string | null = null,
 ): Promise<string> {
-  return archiveAsOwner(ctx, destDir, { op: "extract", archive, destDir, limits, root },
-    dest => extractArchive(ctx, archive, dest, limits, root));
+  return archiveAsOwner(ctx, destDir, { op: "extract", archive, destDir, limits, root, password },
+    dest => extractArchive(ctx, archive, dest, limits, root, password));
 }
 
-/** {@link compressToZip}, done as the destination folder's owner. */
+/** {@link compressArchive}, done as the destination folder's owner. */
 export function compressAsOwner(
   ctx: ArchiveJob, sources: string[], destDir: string, limits: ArchiveLimits, root: string,
+  format: CreateFormat = "zip", password: string | null = null,
 ): Promise<string> {
-  return archiveAsOwner(ctx, destDir, { op: "compress", sources, destDir, limits, root },
-    dest => compressToZip(ctx, sources, dest, limits, root));
+  return archiveAsOwner(ctx, destDir, { op: "compress", sources, destDir, limits, root, format, password },
+    dest => compressArchive(ctx, sources, dest, limits, root, format, password));
 }
 
 /** The env file operations, as a worker is asked to do them. */

@@ -9,7 +9,8 @@ import { canonicalDir, canonicalTarget, isProtectedRoot } from "../lib/bind-path
 import { resolveEntryWithin, resolveWithin } from "../lib/path-guard";
 import { bins, commands } from "../lib/commands";
 import { ARCHIVE_KINDS, jobs, type JobSummary } from "../lib/jobs";
-import { DEFAULT_ARCHIVE_LIMITS, archiveKind } from "../lib/archives";
+import { CREATE_FORMATS, DEFAULT_ARCHIVE_LIMITS, archiveKind, createNeedsSevenZip, extractNeedsSevenZip, probeArchive, type CreateFormat } from "../lib/archives";
+import { sevenZipBinary } from "../lib/archive-7z";
 import { compressAsOwner, extractAsOwner } from "../lib/file-worker/as-owner";
 import { parseFile } from "music-metadata";
 import NodeID3 from "node-id3";
@@ -744,13 +745,28 @@ export function filesPlugin(jwtSecret: string) {
       if (new Set(names).size !== names.length) {
         set.status = 422; return { error: "Two of the items have the same name" };
       }
+      const format: CreateFormat = body.format ?? "zip";
+      // An empty password is no password: it would protect nothing.
+      const password = body.password ? body.password : null;
+      if (password !== null && format !== "zip" && format !== "7z") {
+        set.status = 422; return { error: "Only a zip or a 7z archive can have a password" };
+      }
+      if (createNeedsSevenZip(format, password) && !(await sevenZipBinary())) {
+        set.status = 422; return { error: "7-Zip is needed for a 7z archive or a password; it is not installed (see System Doctor)" };
+      }
+      const what = names.length === 1 ? names[0] : `${names.length} items`;
       return startArchiveJob(set, () => jobs.start(
-        { kind: "compress", title: names.length === 1 ? `Compress ${names[0]}` : `Compress ${names.length} items` },
-        async ctx => { await compressAsOwner(ctx, sources, dest, DEFAULT_ARCHIVE_LIMITS, config.filesRoot); },
+        // The title says the format, never the password.
+        { kind: "compress", title: `Compress ${what}${format === "zip" ? "" : ` to ${format}`}${password !== null ? " with a password" : ""}` },
+        async ctx => { await compressAsOwner(ctx, sources, dest, DEFAULT_ARCHIVE_LIMITS, config.filesRoot, format, password); },
       ));
     }, {
-      body: t.Object({ paths: t.Array(t.String(), { minItems: 1, maxItems: 10_000 }), dest: t.String() }),
-      detail: { summary: "Compress files and folders to a zip (starts a job)" },
+      body: t.Object({
+        paths: t.Array(t.String(), { minItems: 1, maxItems: 10_000 }), dest: t.String(),
+        format: t.Optional(t.Union(CREATE_FORMATS.map(f => t.Literal(f)))),
+        password: t.Optional(t.String({ maxLength: 1024 })),
+      }),
+      detail: { summary: "Compress files and folders into a zip, tar, tar.gz or 7z, optionally with a password (starts a job)" },
     })
 
     /**
@@ -767,20 +783,53 @@ export function filesPlugin(jwtSecret: string) {
         dest    = guardPath(body.dest);
       } catch { return forbidden(); }
       if (!(await stat(archive).catch(() => null))?.isFile()) return notFound();
-      if (!archiveKind(basename(archive))) {
-        set.status = 422; return { error: "Only zip, tar, tar.gz and tgz archives can be extracted" };
+      const kind = archiveKind(basename(archive));
+      if (!kind) {
+        set.status = 422; return { error: "Only zip, tar, tar.gz, tgz, 7z and rar archives can be extracted" };
       }
+      if (extractNeedsSevenZip(kind) && !(await sevenZipBinary())) {
+        set.status = 422; return { error: "7-Zip is needed to extract a 7z or rar archive; it is not installed (see System Doctor)" };
+      }
+      const password = body.password ? body.password : null;
       if (!(await stat(dest).catch(() => null))?.isDirectory()) {
         set.status = 404; return { error: "The destination folder does not exist" };
       }
       const limits = { ...DEFAULT_ARCHIVE_LIMITS, maxBytes: config.extractMaxBytes };
       return startArchiveJob(set, () => jobs.start(
         { kind: "extract", title: `Extract ${basename(archive)}` },
-        async ctx => { await extractAsOwner(ctx, archive, dest, limits, config.filesRoot); },
+        async ctx => { await extractAsOwner(ctx, archive, dest, limits, config.filesRoot, password); },
       ));
     }, {
-      body: t.Object({ path: t.String(), dest: t.String() }),
-      detail: { summary: "Extract a zip, tar or tar.gz archive (starts a job)" },
+      body: t.Object({ path: t.String(), dest: t.String(), password: t.Optional(t.String({ maxLength: 1024 })) }),
+      detail: { summary: "Extract a zip, tar, tar.gz, 7z or rar archive, with its password if it has one (starts a job)" },
+    })
+
+    /**
+     * GET /api/files/archive-support — what the archive menu may offer: 7-Zip installed or
+     * not decides RAR and 7z, and archives with a password.
+     */
+    .get("/archive-support", async () => ({ sevenZip: (await sevenZipBinary()) !== null }), {
+      detail: { summary: "Which archive formats this server can extract and create" },
+    })
+
+    /**
+     * POST /api/files/archive-probe — whether an archive needs a password, and with one given,
+     * whether it opens it, so the dialog asking for it can say "wrong password" at once.
+     * Reads the archive's index (and with a password, its smallest encrypted file).
+     */
+    .post("/archive-probe", async ({ body, set }) => {
+      let archive: string;
+      try { archive = guardPath(body.path); } catch { return forbidden(); }
+      if (!(await stat(archive).catch(() => null))?.isFile()) return notFound();
+      try {
+        return await probeArchive(archive, config.filesRoot, DEFAULT_ARCHIVE_LIMITS, body.password ? body.password : null);
+      } catch (err) {
+        set.status = 422;
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    }, {
+      body: t.Object({ path: t.String(), password: t.Optional(t.String({ maxLength: 1024 })) }),
+      detail: { summary: "Whether an archive needs a password, and whether one given opens it" },
     })
 
     // GET /api/files/home — return homedir if within filesRoot, else filesRoot. The root

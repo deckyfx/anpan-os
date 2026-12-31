@@ -73,7 +73,10 @@ describe("names", () => {
     expect(archiveKind("a.tar.gz")).toBe("tar.gz");
     expect(archiveKind("a.tgz")).toBe("tar.gz");
     expect(archiveKind("a.tar")).toBe("tar");
-    expect(archiveKind("a.rar")).toBeNull();
+    // 7z and rar are extracted through 7-Zip, where it is installed.
+    expect(archiveKind("a.rar")).toBe("rar");
+    expect(archiveKind("B.7Z")).toBe("7z");
+    expect(archiveKind("a.xz")).toBeNull();
     expect(archiveKind("a.gz")).toBeNull();
     expect(archiveStem("photos.tar.gz")).toBe("photos");
     expect(archiveStem("photos.zip")).toBe("photos");

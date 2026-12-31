@@ -1,0 +1,203 @@
+import { test, expect, describe, beforeAll, afterAll, afterEach, spyOn } from "bun:test";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PasswordError, parseSlt } from "../src/lib/archive-7z";
+import { DEFAULT_ARCHIVE_LIMITS, compressArchive, extractArchive, probeArchive } from "../src/lib/archives";
+import { commands } from "../src/lib/commands";
+import { createTestClient, errMsg, loginAs } from "./helpers";
+
+/**
+ * Archives beyond Bun's own: RAR and 7z read through 7-Zip, 7z written by it, and passwords
+ * (a zip opened by Bun with one, a zip or 7z made with one by 7-Zip). The real 7-Zip runs
+ * where it is installed; without it those tests are skipped, and the routes' refusals are
+ * tested with 7-Zip stubbed out either way.
+ */
+
+const has7z = Bun.which("7z") !== null || Bun.which("7zz") !== null;
+const lines: string[] = [];
+const ctx = { step: (s: string) => { lines.push(s); }, log: (s: string) => { lines.push(s); }, throwIfCancelled: () => {}, commit: () => {} };
+let root: string;
+let n = 0;
+
+beforeAll(() => { root = mkdtempSync(join(tmpdir(), "anpan-7z-")); });
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+/** A fresh folder holding an album folder (two files, one in a subfolder) and an empty output folder. */
+async function album(): Promise<{ dir: string; src: string; out: string }> {
+  const dir = join(root, `t${n++}`);
+  const src = join(dir, "Album");
+  mkdirSync(join(src, "Disc 2"), { recursive: true });
+  await Bun.write(join(src, "01 Intro.txt"), "intro");
+  await Bun.write(join(src, "Disc 2", "02 Outro.txt"), "outro");
+  mkdirSync(join(dir, "out"));
+  return { dir, src, out: join(dir, "out") };
+}
+
+describe("parseSlt", () => {
+  test("reads each entry's path, size, type and whether it is encrypted, after the archive's own block", () => {
+    const text = [
+      "Listing archive: a.7z", "", "--", "Path = a.7z", "Type = 7z", "", "----------",
+      "Path = Album", "Size = 0", "Folder = +", "Attributes = D drwxr-xr-x", "Encrypted = -", "",
+      "Path = Album/01 Intro.txt", "Size = 5", "Folder = -", "Attributes = A -rw-r--r--", "Encrypted = +", "",
+      "Path = Album/link", "Size = 7", "Attributes = A lrwxrwxrwx", "Encrypted = -", "",
+      "Path = Album/fifo", "Size = 0", "Attributes = A prw-r--r--", "", "",
+    ].join("\n");
+    expect(parseSlt(text)).toEqual([
+      { name: "Album", size: 0, type: "dir", encrypted: false },
+      { name: "Album/01 Intro.txt", size: 5, type: "file", encrypted: true },
+      { name: "Album/link", size: 0, type: "symlink", encrypted: false },
+      { name: "Album/fifo", size: 0, type: "other", encrypted: false },
+    ]);
+    expect(parseSlt("no listing here")).toEqual([]);
+  });
+});
+
+describe.skipIf(!has7z)("with 7-Zip installed", () => {
+  test("a 7z with a password: its names are hidden too, the probe says so, the right password extracts it", async () => {
+    const { dir, src, out } = await album();
+    const made = await compressArchive(ctx, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", "7z", "s3cret pass");
+    expect(made).toBe(join(dir, "Album.7z"));
+    expect(await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, null)).toEqual({ kind: "7z", needsPassword: true, passwordOk: null });
+    expect(await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, "nope")).toEqual({ kind: "7z", needsPassword: true, passwordOk: false });
+    expect(await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, "s3cret pass")).toEqual({ kind: "7z", needsPassword: true, passwordOk: true });
+
+    await expect(extractArchive(ctx, made, out)).rejects.toMatchObject({ reason: "required" });
+    await expect(extractArchive(ctx, made, out, DEFAULT_ARCHIVE_LIMITS, "/", "nope")).rejects.toBeInstanceOf(PasswordError);
+    expect(readdirSync(out)).toEqual([]);
+    const folder = await extractArchive(ctx, made, out, DEFAULT_ARCHIVE_LIMITS, "/", "s3cret pass");
+    expect(folder).toBe(join(out, "Album"));
+    expect(readFileSync(join(folder, "Disc 2", "02 Outro.txt"), "utf8")).toBe("outro");
+    // The workspace is gone: only the result is left.
+    expect(readdirSync(out)).toEqual(["Album"]);
+  });
+
+  test("an archive whose files are encrypted but whose names are not (as RAR does): the probe tests the password on a file", async () => {
+    const { dir, src, out } = await album();
+    const made = join(dir, "contents-only.7z");
+    // Made by 7-Zip directly: anpan-os encrypts a 7z's names too, but archives from elsewhere may not.
+    const bin = Bun.which("7z") ?? Bun.which("7zz")!;
+    const proc = Bun.spawn([bin, "a", "-t7z", "-mhe=off", "-p", "-bd", "--", made, src], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+    proc.stdin.write("files-only\nfiles-only\n");
+    await proc.stdin.end();
+    expect(await proc.exited).toBe(0);
+    expect(await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, null)).toEqual({ kind: "7z", needsPassword: true, passwordOk: null });
+    expect(await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, "wrong")).toEqual({ kind: "7z", needsPassword: true, passwordOk: false });
+    expect(await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, "files-only")).toEqual({ kind: "7z", needsPassword: true, passwordOk: true });
+    // With no password it stops at the index, before anything is extracted.
+    lines.length = 0;
+    await expect(extractArchive(ctx, made, out)).rejects.toMatchObject({ reason: "required" });
+    expect(lines.some(l => l.startsWith("Extracting"))).toBe(false);
+    const folder = await extractArchive(ctx, made, out, DEFAULT_ARCHIVE_LIMITS, "/", "files-only");
+    expect(readFileSync(join(folder, "01 Intro.txt"), "utf8")).toBe("intro");
+  });
+
+  test("a zip with a password is made by 7-Zip (AES) and opened by Bun with it", async () => {
+    const { dir, src, out } = await album();
+    const made = await compressArchive(ctx, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", "zip", "zip-pass");
+    expect(made).toBe(join(dir, "Album.zip"));
+    expect(await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, null)).toEqual({ kind: "zip", needsPassword: true, passwordOk: null });
+    expect((await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, "wrong")).passwordOk).toBe(false);
+    expect((await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, "zip-pass")).passwordOk).toBe(true);
+    // With no password it stops at the index, before anything is extracted.
+    lines.length = 0;
+    await expect(extractArchive(ctx, made, out)).rejects.toMatchObject({ reason: "required" });
+    expect(lines.some(l => l.startsWith("Extracting"))).toBe(false);
+    const folder = await extractArchive(ctx, made, out, DEFAULT_ARCHIVE_LIMITS, "/", "zip-pass");
+    expect(readFileSync(join(folder, "01 Intro.txt"), "utf8")).toBe("intro");
+  });
+
+  test("a 7z without a password, with a link inside and one leading out: the inner one is kept, the other removed", async () => {
+    const { dir, src, out } = await album();
+    symlinkSync("01 Intro.txt", join(src, "inner-link"));
+    symlinkSync("/etc/passwd", join(src, "outer-link"));
+    const made = await compressArchive(ctx, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", "7z", null);
+    expect(await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, null)).toEqual({ kind: "7z", needsPassword: false, passwordOk: null });
+    const folder = await extractArchive(ctx, made, out);
+    expect(lstatSync(join(folder, "inner-link")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(folder, "outer-link"))).toBe(false);
+  });
+
+  test("several items go into Archive.7z, and a taken name becomes Archive (2).7z", async () => {
+    const { dir, src } = await album();
+    await Bun.write(join(dir, "notes.txt"), "n");
+    const first = await compressArchive(ctx, [src, join(dir, "notes.txt")], dir, DEFAULT_ARCHIVE_LIMITS, "/", "7z", null);
+    const second = await compressArchive(ctx, [src, join(dir, "notes.txt")], dir, DEFAULT_ARCHIVE_LIMITS, "/", "7z", null);
+    expect([first, second]).toEqual([join(dir, "Archive.7z"), join(dir, "Archive (2).7z")]);
+  });
+});
+
+describe("Bun's own formats", () => {
+  test("tar and tar.gz are written and read back by Bun, with no 7-Zip needed", async () => {
+    const which = spyOn(commands, "which").mockResolvedValue(undefined);
+    try {
+      for (const format of ["tar", "tar.gz"] as const) {
+        const { dir, src, out } = await album();
+        const made = await compressArchive(ctx, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", format, null);
+        expect(made).toBe(join(dir, `Album.${format}`));
+        expect(await probeArchive(made, "/", DEFAULT_ARCHIVE_LIMITS, null)).toEqual({ kind: format, needsPassword: false, passwordOk: null });
+        const folder = await extractArchive(ctx, made, out);
+        expect(readFileSync(join(folder, "Disc 2", "02 Outro.txt"), "utf8")).toBe("outro");
+      }
+    } finally {
+      which.mockRestore();
+    }
+  });
+
+  test("a password is only for a zip or a 7z, and needs 7-Zip; a 7z needs it too", async () => {
+    const which = spyOn(commands, "which").mockResolvedValue(undefined);
+    try {
+      const { dir, src } = await album();
+      await expect(compressArchive(ctx, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", "tar.gz", "pw")).rejects.toThrow("Only a zip or a 7z");
+      await expect(compressArchive(ctx, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", "zip", "pw")).rejects.toThrow("7-Zip is needed");
+      await expect(compressArchive(ctx, [src], dir, DEFAULT_ARCHIVE_LIMITS, "/", "7z", null)).rejects.toThrow("7-Zip is needed");
+      // Nothing was left behind.
+      expect(readdirSync(dir).sort()).toEqual(["Album", "out"]);
+    } finally {
+      which.mockRestore();
+    }
+  });
+});
+
+describe("routes", () => {
+  let cookie: string;
+  beforeAll(async () => { cookie = await loginAs(); });
+  const stubs: { mockRestore(): void }[] = [];
+  afterEach(() => { while (stubs.length) stubs.pop()!.mockRestore(); });
+
+  async function call(method: "get" | "post", route: string, body?: unknown) {
+    const files = createTestClient().api.files as unknown as Record<string, Record<string, (a?: unknown, b?: unknown) => Promise<{ data: unknown; error: { value: unknown } | null; status: number }>>>;
+    const res = method === "get" ? await files[route]!.get!({ headers: { cookie } }) : await files[route]!.post!(body, { headers: { cookie } });
+    return { status: res.status, data: res.data as Record<string, unknown> | null, error: res.error ? errMsg(res.error.value) : null };
+  }
+
+  test("archive-support says whether 7-Zip is there", async () => {
+    stubs.push(spyOn(commands, "which").mockResolvedValue(undefined));
+    expect((await call("get", "archive-support")).data).toEqual({ sevenZip: false });
+    stubs.pop()!.mockRestore();
+    stubs.push(spyOn(commands, "which").mockResolvedValue("/usr/bin/7z"));
+    expect((await call("get", "archive-support")).data).toEqual({ sevenZip: true });
+  });
+
+  test("without 7-Zip: a rar or 7z is refused at once, and so are a 7z or a password to compress", async () => {
+    stubs.push(spyOn(commands, "which").mockResolvedValue(undefined));
+    const { dir, src } = await album();
+    await Bun.write(join(dir, "a.rar"), "Rar!");
+    for (const name of ["a.rar"]) {
+      const r = await call("post", "extract", { path: join(dir, name), dest: dir });
+      expect(r.status).toBe(422);
+      expect(r.error).toContain("7-Zip");
+    }
+    expect((await call("post", "compress", { paths: [src], dest: dir, format: "7z" })).status).toBe(422);
+    expect((await call("post", "compress", { paths: [src], dest: dir, format: "zip", password: "pw" })).status).toBe(422);
+    expect((await call("post", "compress", { paths: [src], dest: dir, format: "tar", password: "pw" })).error).toContain("Only a zip or a 7z");
+  });
+
+  test("archive-probe answers for a plain zip, and refuses a path outside the root", async () => {
+    const { dir } = await album();
+    const { makeZip } = await import("./archive-fixtures");
+    await Bun.write(join(dir, "plain.zip"), makeZip([{ name: "x.txt", data: "x" }]));
+    expect((await call("post", "archive-probe", { path: join(dir, "plain.zip") })).data).toEqual({ kind: "zip", needsPassword: false, passwordOk: null });
+    expect((await call("post", "archive-probe", { path: join(dir, "missing.zip") })).status).toBe(404);
+  });
+});

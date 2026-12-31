@@ -204,6 +204,18 @@ const TOOLS = {
       darwin: "brew install ffmpeg",
     },
   },
+  sevenzip: {
+    name:        "7-Zip",
+    description: "Archives beyond zip and tar: RAR, 7z, and password-protected archives",
+    feature:     "file manager — extract RAR and 7z, create 7z, and archives with a password (optional)",
+    binary:      { linux: "7z", darwin: "7zz" },
+    // Run as root on archives from anywhere in the files root, so only from folders only root can change.
+    searchPath:  SYSTEM_PATH,
+    installHint: {
+      linux:  "apt install 7zip  /  dnf install 7zip  (older systems: p7zip-full)",
+      darwin: "brew install sevenzip",
+    },
+  },
 } as const satisfies Record<string, ToolDef>;
 
 export type ToolId = keyof typeof TOOLS;
