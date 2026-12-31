@@ -219,8 +219,14 @@ export function parseSlt(text: string): ArchiveEntry[] {
     const isDir = fields.get("Folder") === "+" || mode.startsWith("d") || attrs.startsWith("D");
     const isLink = mode.startsWith("l") || (fields.get("Symbolic Link") ?? "") !== "";
     const type: ArchiveEntry["type"] = isDir ? "dir" : isLink ? "symlink" : mode !== "" && !mode.startsWith("-") ? "other" : "file";
-    const size = Number(fields.get("Size") ?? "0");
-    entries.push({ name, size: type === "file" && Number.isFinite(size) ? size : 0, type, encrypted: fields.get("Encrypted") === "+" });
+    // A file's size, when 7-Zip knows it: an entry whose unpacked size is unknown (RAR5 may
+    // say so) is listed with a blank `Size = `, which is not 0 bytes.
+    const rawSize = (fields.get("Size") ?? "").trim();
+    const known = /^\d+$/.test(rawSize);
+    entries.push({
+      name, size: type === "file" && known ? Number(rawSize) : 0, type, encrypted: fields.get("Encrypted") === "+",
+      ...(type === "file" && !known ? { sizeUnknown: true } : {}),
+    });
   }
   return entries;
 }

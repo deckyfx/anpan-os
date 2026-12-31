@@ -136,6 +136,29 @@ describe("running 7-Zip", () => {
     expect(existsSync(ran)).toBe(false);
   });
 
+  test("a file whose unpacked size is unknown (a blank Size, as RAR5 may give) is refused before 7-Zip extracts", async () => {
+    const listing = ["Listing archive: big.7z", "--", "Path = big.7z", "Type = 7z", "", "----------",
+      "Path = small.txt", "Size = 3", "Attributes = A -rw-r--r--", "", "Path = huge.bin", "Size = ", "Attributes = A -rw-r--r--", "", ""].join("\\n");
+    expect(parseSlt(listing.replaceAll("\\n", "\n"))).toEqual([
+      { name: "small.txt", size: 3, type: "file", encrypted: false },
+      { name: "huge.bin", size: 0, type: "file", encrypted: false, sizeUnknown: true },
+    ]);
+    const ran = join(root, `ran-${n++}`);
+    const bin = script(`  "") echo "7-Zip 26.00 (x64)" ;;\n  i) printf 'Codecs:\\n' ;;\n  l) printf '${listing}' ;;\n  x) touch "${ran}" ;;`);
+    forgetSevenZip();
+    const which = spyOn(commands, "which").mockResolvedValue(bin);
+    try {
+      const dir = join(root, `t${n++}`);
+      mkdirSync(dir);
+      await Bun.write(join(dir, "big.7z"), "7z");
+      await expect(extractArchive(ctx, join(dir, "big.7z"), dir)).rejects.toThrow("does not say how large huge.bin is");
+      expect(existsSync(ran)).toBe(false);
+    } finally {
+      which.mockRestore();
+      forgetSevenZip();
+    }
+  });
+
   test("a test of the password that tested no file is not taken as proof", async () => {
     const entries: ArchiveEntry[] = [{ name: "part_two.txt", size: 3, type: "file", encrypted: true }];
     const nothing = script('  t) echo "No files to process"; echo "Everything is Ok" ;;');

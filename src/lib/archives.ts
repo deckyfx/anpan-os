@@ -466,6 +466,8 @@ export interface ArchiveEntry {
   encrypted?: boolean;
   /** A tar entry stored sparse, whose size on disk the header does not give. */
   sparse?: boolean;
+  /** A file whose unpacked size the archive does not give (a RAR5 entry may say "unknown"). */
+  sizeUnknown?: boolean;
   /** Other names the entry carries (a zip's Unicode path field), checked like its name. */
   aliases?: string[];
 }
@@ -839,6 +841,9 @@ export function checkEntries(archiveName: string, entries: ArchiveEntry[], limit
     // Encrypted entries need the password; whether it is the right one, extraction tells.
     if (entry.encrypted && password === null) throw new PasswordError("required", archiveName);
     if (entry.sparse) throw new JobError(`${archiveName} holds sparse files, which are not supported`);
+    // Counted as 0 bytes it would pass the size limit and the free-space check, then write
+    // as much as it holds: refused before anything is extracted.
+    if (entry.sizeUnknown) throw new JobError(`${archiveName} does not say how large ${entry.name} is, so it cannot be extracted safely`);
     if (entry.type === "file") { files++; bytes += entry.size; }
     if (entry.type === "hardlink" || entry.type === "other") skipped++;
   }
