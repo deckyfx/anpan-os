@@ -9,7 +9,8 @@ import { canonicalDir, canonicalTarget, isProtectedRoot } from "../lib/bind-path
 import { resolveEntryWithin, resolveWithin } from "../lib/path-guard";
 import { bins, commands } from "../lib/commands";
 import { ARCHIVE_KINDS, jobs, type JobSummary } from "../lib/jobs";
-import { DEFAULT_ARCHIVE_LIMITS, archiveKind } from "../lib/archives";
+import { DEFAULT_ARCHIVE_LIMITS, archiveKind, createNeedsSevenZip, extractNeedsSevenZip, probeArchive, type CreateFormat } from "../lib/archives";
+import { noRarDecoder, sevenZipBinary, sevenZipProblem, sevenZipRar } from "../lib/archive-7z";
 import { compressAsOwner, extractAsOwner } from "../lib/file-worker/as-owner";
 import { parseFile } from "music-metadata";
 import NodeID3 from "node-id3";
@@ -744,13 +745,28 @@ export function filesPlugin(jwtSecret: string) {
       if (new Set(names).size !== names.length) {
         set.status = 422; return { error: "Two of the items have the same name" };
       }
+      const format: CreateFormat = body.format ?? "zip";
+      // An empty password is no password: it would protect nothing.
+      const password = body.password ? body.password : null;
+      if (password !== null && format !== "zip" && format !== "7z") {
+        set.status = 422; return { error: "Only a zip or a 7z archive can have a password" };
+      }
+      if (createNeedsSevenZip(format, password) && !(await sevenZipBinary())) {
+        set.status = 422; return { error: `7-Zip is needed for a 7z archive or a password; ${(await sevenZipProblem()) ?? "it is not installed"} (see System Doctor)` };
+      }
+      const what = names.length === 1 ? names[0] : `${names.length} items`;
       return startArchiveJob(set, () => jobs.start(
-        { kind: "compress", title: names.length === 1 ? `Compress ${names[0]}` : `Compress ${names.length} items` },
-        async ctx => { await compressAsOwner(ctx, sources, dest, DEFAULT_ARCHIVE_LIMITS, config.filesRoot); },
+        // The title says the format, never the password.
+        { kind: "compress", title: `Compress ${what}${format === "zip" ? "" : ` to ${format}`}${password !== null ? " with a password" : ""}` },
+        async ctx => { await compressAsOwner(ctx, sources, dest, DEFAULT_ARCHIVE_LIMITS, config.filesRoot, format, password); },
       ));
     }, {
-      body: t.Object({ paths: t.Array(t.String(), { minItems: 1, maxItems: 10_000 }), dest: t.String() }),
-      detail: { summary: "Compress files and folders to a zip (starts a job)" },
+      body: t.Object({
+        paths: t.Array(t.String(), { minItems: 1, maxItems: 10_000 }), dest: t.String(),
+        format: t.Optional(t.Union([t.Literal("zip"), t.Literal("tar"), t.Literal("tar.gz"), t.Literal("7z")])),
+        password: t.Optional(t.String({ maxLength: 1024 })),
+      }),
+      detail: { summary: "Compress files and folders into a zip, tar, tar.gz or 7z, optionally with a password (starts a job)" },
     })
 
     /**
@@ -767,20 +783,66 @@ export function filesPlugin(jwtSecret: string) {
         dest    = guardPath(body.dest);
       } catch { return forbidden(); }
       if (!(await stat(archive).catch(() => null))?.isFile()) return notFound();
-      if (!archiveKind(basename(archive))) {
-        set.status = 422; return { error: "Only zip, tar, tar.gz and tgz archives can be extracted" };
+      const kind = archiveKind(basename(archive));
+      if (!kind) {
+        set.status = 422; return { error: "Only zip, tar, tar.gz, tgz, 7z and rar archives can be extracted" };
       }
+      if (extractNeedsSevenZip(kind) && !(await sevenZipBinary())) {
+        set.status = 422; return { error: `7-Zip is needed to extract a 7z or rar archive; ${(await sevenZipProblem()) ?? "it is not installed"} (see System Doctor)` };
+      }
+      if (kind === "rar" && !(await sevenZipRar())) {
+        set.status = 422; return { error: noRarDecoder() };
+      }
+      const password = body.password ? body.password : null;
+      const mode = body.mode ?? "folder";
       if (!(await stat(dest).catch(() => null))?.isDirectory()) {
         set.status = 404; return { error: "The destination folder does not exist" };
       }
       const limits = { ...DEFAULT_ARCHIVE_LIMITS, maxBytes: config.extractMaxBytes };
       return startArchiveJob(set, () => jobs.start(
         { kind: "extract", title: `Extract ${basename(archive)}` },
-        async ctx => { await extractAsOwner(ctx, archive, dest, limits, config.filesRoot); },
+        async ctx => { await extractAsOwner(ctx, archive, dest, limits, config.filesRoot, password, mode); },
       ));
     }, {
-      body: t.Object({ path: t.String(), dest: t.String() }),
-      detail: { summary: "Extract a zip, tar or tar.gz archive (starts a job)" },
+      body: t.Object({
+        path: t.String(), dest: t.String(), password: t.Optional(t.String({ maxLength: 1024 })),
+        // folder (default): into a new folder named after the archive; here: its top entries straight into dest.
+        mode: t.Optional(t.Union([t.Literal("folder"), t.Literal("here")])),
+      }),
+      detail: { summary: "Extract a zip, tar, tar.gz, 7z or rar archive into a folder named after it or straight into dest, with its password if it has one (starts a job)" },
+    })
+
+    /**
+     * GET /api/files/archive-support — what the archive menu may offer: 7-Zip installed or
+     * not decides 7z and archives with a password, and its RAR decoder decides RAR.
+     */
+    .get("/archive-support", async () => ({
+      sevenZip: (await sevenZipBinary()) !== null,
+      rar: await sevenZipRar(),
+      problem: await sevenZipProblem(),
+    }), {
+      detail: { summary: "Which archive formats this server can extract and create" },
+    })
+
+    /**
+     * POST /api/files/archive-probe — whether an archive needs a password, and with one given,
+     * whether it opens it, so the dialog asking for it can say "wrong password" at once.
+     * Reads the archive's index (and with a password, its smallest encrypted file).
+     */
+    .post("/archive-probe", async ({ body, set }) => {
+      let archive: string;
+      try { archive = guardPath(body.path); } catch { return forbidden(); }
+      if (!(await stat(archive).catch(() => null))?.isFile()) return notFound();
+      try {
+        // The limits extraction uses, so the probe never refuses what extraction would allow.
+        return await probeArchive(archive, config.filesRoot, { ...DEFAULT_ARCHIVE_LIMITS, maxBytes: config.extractMaxBytes }, body.password ? body.password : null);
+      } catch (err) {
+        set.status = 422;
+        return { error: err instanceof Error ? err.message : String(err) };
+      }
+    }, {
+      body: t.Object({ path: t.String(), password: t.Optional(t.String({ maxLength: 1024 })) }),
+      detail: { summary: "Whether an archive needs a password, and whether one given opens it" },
     })
 
     // GET /api/files/home — return homedir if within filesRoot, else filesRoot. The root
@@ -1372,8 +1434,10 @@ export function filesPlugin(jwtSecret: string) {
               if (!(await stat(src).catch(() => null))) {
                 hadError = true;
                 await agg.push({ error: `Source no longer exists, skipped: ${src}` });
+                await agg.push({ item: src, state: "failed" });
                 continue;
               }
+              await agg.push({ item: src, state: "start" });
               const args = hasRsync && bins.rsync
                 ? [bins.rsync, "-av", src, destination]
                 : [bins.cp ?? "cp", "-rv", src, destination];
@@ -1388,8 +1452,10 @@ export function filesPlugin(jwtSecret: string) {
               if (aborted) return;
               if (code !== 0) {
                 await agg.push({ error: `Copy failed with exit code ${code}` });
+                await agg.push({ item: src, state: "failed" });
                 return;
               }
+              await agg.push({ item: src, state: "done" });
             }
             // Checked here as well as in the loop: an empty sources array never enters
             // the loop, so without this an aborted request would still report success.
@@ -1480,8 +1546,10 @@ export function filesPlugin(jwtSecret: string) {
               if (!srcStat) {
                 hadError = true;
                 await agg.push({ error: `Source no longer exists, skipped: ${src}` });
+                await agg.push({ item: src, state: "failed" });
                 continue;
               }
+              await agg.push({ item: src, state: "start" });
 
               const sameDev = destStat && srcStat.dev === destStat.dev;
 
@@ -1502,8 +1570,10 @@ export function filesPlugin(jwtSecret: string) {
                 if (aborted) return;
                 if (code !== 0) {
                   await agg.push({ error: `Move failed with exit code ${code}` });
+                  await agg.push({ item: src, state: "failed" });
                   return;
                 }
+                await agg.push({ item: src, state: "done" });
               } else {
                 // Cross-device — rsync --remove-source-files, or cp + rm fallback
                 const hasRsync = await commands.isAvailable("rsync");
@@ -1520,6 +1590,7 @@ export function filesPlugin(jwtSecret: string) {
                 if (aborted) return;
                   if (code !== 0) {
                     await agg.push({ error: `Move failed with exit code ${code}` });
+                    await agg.push({ item: src, state: "failed" });
                     return;
                   }
                   // rsync --remove-source-files deletes the files it transferred but leaves
@@ -1529,6 +1600,7 @@ export function filesPlugin(jwtSecret: string) {
                   try {
                     await rm(src, { recursive: true, force: true });
                     await agg.push({ log: `Removed source: ${src}` });
+                    await agg.push({ item: src, state: "done" });
                   } catch (cleanErr) {
                     // A genuine failure (permissions, busy mount) leaves a duplicate: present
                     // at the destination and still at the source. Report it and carry on —
@@ -1536,6 +1608,7 @@ export function filesPlugin(jwtSecret: string) {
                     // under a message that says the move succeeded.
                     hadError = true;
                     await agg.push({ error: `Move succeeded but source cleanup failed: ${cleanErr instanceof Error ? cleanErr.message : String(cleanErr)}` });
+                    await agg.push({ item: src, state: "failed" });
                   }
                 } else {
                   // cp then rm fallback
@@ -1552,6 +1625,7 @@ export function filesPlugin(jwtSecret: string) {
                   if (aborted) return;
                   if (cpCode !== 0) {
                     await agg.push({ error: `Copy phase failed with exit code ${cpCode}` });
+                    await agg.push({ item: src, state: "failed" });
                     return;
                   }
                   // No `force` here: cp leaves the source in place, so this rm is the
@@ -1561,9 +1635,11 @@ export function filesPlugin(jwtSecret: string) {
                   try {
                     await rm(src, { recursive: true });
                     await agg.push({ log: `Removed source: ${src}` });
+                    await agg.push({ item: src, state: "done" });
                   } catch (cleanErr) {
                     hadError = true;
                     await agg.push({ error: `Move succeeded but source cleanup failed: ${cleanErr instanceof Error ? cleanErr.message : String(cleanErr)}` });
+                    await agg.push({ item: src, state: "failed" });
                   }
                 }
               }

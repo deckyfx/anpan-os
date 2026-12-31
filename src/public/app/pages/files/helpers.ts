@@ -141,12 +141,32 @@ export function formatDate(ms: number, now = Date.now()): string {
     : { year: "numeric", month: "short", day: "numeric" });
 }
 
+/** What the server extracts beyond Bun's own formats (GET /api/files/archive-support). */
+export interface ArchiveSupport {
+  /** 7-Zip is installed: 7z extracts, and 7z and passwords can be made. */
+  sevenZip: boolean;
+  /** That 7-Zip has its RAR decoder: rar extracts. */
+  rar: boolean;
+}
+
 /**
  * Whether the server can extract this file: zip, tar, tar.gz and tgz, the formats Bun.Archive
- * reads. Mirrors archiveKind in src/lib/archives.ts, which the server checks again.
+ * reads, 7z with 7-Zip, and rar with 7-Zip's RAR decoder. Mirrors archiveKind in
+ * src/lib/archives.ts, which the server checks again.
  */
-export function isExtractable(name: string): boolean {
-  return /\.(zip|tar|tar\.gz|tgz)$/i.test(name);
+export function isExtractable(name: string, support: ArchiveSupport | null = null): boolean {
+  return /\.(zip|tar|tar\.gz|tgz)$/i.test(name)
+    || (support?.sevenZip === true && /\.7z$/i.test(name))
+    || (support?.rar === true && /\.rar$/i.test(name));
+}
+
+/**
+ * The folder an archive extracts into: its name without the archive's extension
+ * ("photos.tar.gz" → "photos"). Mirrors archiveStem in src/lib/archives.ts.
+ */
+export function archiveFolderName(name: string): string {
+  const stem = name.replace(/\.(tar\.gz|tgz|tar|zip|7z|rar)$/i, "");
+  return stem === "" ? name : stem;
 }
 
 /**

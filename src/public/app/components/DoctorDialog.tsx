@@ -1,7 +1,7 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useId, useRef, type KeyboardEvent } from "react";
 import {
   CheckCircle, XCircle, Loader2, RefreshCw, AlertCircle,
-  ShieldCheck, ShieldAlert, User, Terminal, FolderOpen, ChevronRight,
+  ShieldCheck, ShieldAlert, User, FolderOpen, ChevronRight,
 } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { api } from "../lib/api";
@@ -190,12 +190,13 @@ function CheckRow({ check, onClick }: { check: Check; onClick?: () => void }) {
     <>
       <span className="shrink-0">{statusIcon(check.status)}</span>
       <span className={`text-sm font-medium w-32 shrink-0 ${labelColor}`}>{check.label}</span>
-      <span className="text-xs text-gray-500 truncate">{check.detail}</span>
-      {onClick && <ChevronRight size={13} className="ml-auto shrink-0 text-gray-600" />}
+      {/* Wrapped, never cut: the detail is often the very thing to read (what to install, what drifted). */}
+      <span className="min-w-0 flex-1 mt-0.5 text-xs text-gray-500 leading-snug break-words">{check.detail}</span>
+      {onClick && <ChevronRight size={13} className="shrink-0 text-gray-600" />}
     </>
   );
 
-  const cls = "flex items-center gap-3 py-2.5 border-b border-gray-800/50 last:border-0";
+  const cls = "flex items-start gap-3 py-2.5 border-b border-gray-800/50 last:border-0 [&>span:first-child]:mt-0.5";
 
   return onClick ? (
     <button onClick={onClick} className={`${cls} w-full text-left hover:bg-gray-900/60 transition-colors`}>
@@ -208,25 +209,25 @@ function CheckRow({ check, onClick }: { check: Check; onClick?: () => void }) {
 
 function ToolRow({ tool }: { tool: ToolInfo }) {
   const na = tool.binary === undefined;
+  // What to do about it: how to install a missing tool, or what an installed one lacks.
+  const advice = tool.binary && !tool.available ? tool.installHint : tool.available && tool.note ? tool.note : null;
   return (
-    <div className={`py-2 border-b border-gray-800/50 last:border-0 ${na ? "opacity-40" : ""}`}>
-      <div className="flex items-center gap-2.5">
-        <span className="shrink-0">
-          {na ? <span className="w-3.5 h-3.5 inline-block" /> :
-           tool.available
-            ? <CheckCircle size={14} className="text-green-400" />
-            : <XCircle    size={14} className="text-red-400" />}
-        </span>
-        <span className={`text-sm font-medium w-20 shrink-0 ${tool.available || na ? "text-gray-200" : "text-red-300"}`}>
-          {tool.name}
-        </span>
-        <span className="text-xs text-gray-600 truncate flex-1">{tool.feature}</span>
-        {tool.binary && (
-          <code className="text-[10px] font-mono text-gray-700 shrink-0">{tool.binary}</code>
-        )}
+    <div className={`flex items-start gap-3 py-2.5 border-b border-gray-800/50 last:border-0 ${na ? "opacity-40" : ""}`}>
+      <span className="shrink-0 mt-0.5">
+        {na ? <span className="w-3.5 h-3.5 inline-block" /> :
+         !tool.available ? <XCircle size={14} className="text-red-400" />
+         : tool.note ? <AlertCircle size={14} className="text-yellow-400" />
+         : <CheckCircle size={14} className="text-green-400" />}
+      </span>
+      <span className={`text-sm font-medium w-28 shrink-0 ${tool.available || na ? "text-gray-200" : "text-red-300"}`}>
+        {tool.name}
+      </span>
+      <div className="min-w-0 flex-1 mt-0.5">
+        <p className="text-xs text-gray-500 leading-snug break-words">{tool.feature}</p>
+        {advice && <p className="mt-1 text-xs text-yellow-600 leading-snug break-words">{advice}</p>}
       </div>
-      {tool.binary && !tool.available && (
-        <p className="ml-6 mt-0.5 text-[10px] text-yellow-700 leading-snug">{tool.installHint}</p>
+      {tool.binary && (
+        <code className="text-[11px] font-mono text-gray-600 shrink-0 mt-0.5">{tool.binary}</code>
       )}
     </div>
   );
@@ -244,6 +245,15 @@ function Section({ label, children }: { label: string; children: React.ReactNode
     </div>
   );
 }
+
+// ─── Tabs ─────────────────────────────────────────────────────────────────────
+
+const TABS = [
+  { id: "health", label: "Health" },
+  { id: "tools",  label: "External tools" },
+] as const;
+
+type TabId = (typeof TABS)[number]["id"];
 
 // ─── Main dialog ──────────────────────────────────────────────────────────────
 
@@ -263,6 +273,24 @@ export function DoctorDialog({ open, onClose }: {
   const [missingOpen, setMissingOpen] = useState(false);
   /** Counts the runs, so an answer to an older one does not overwrite the current one's results. */
   const runId = useRef(0);
+  const [tab, setTab] = useState<TabId>("health");
+  const tabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
+  const id = useId();
+
+  /** Arrow keys, Home and End move between the tabs, as a tablist does. */
+  function onTabKey(e: KeyboardEvent) {
+    const at = TABS.findIndex(t => t.id === tab);
+    const to = e.key === "ArrowRight" ? (at + 1) % TABS.length
+      : e.key === "ArrowLeft" ? (at - 1 + TABS.length) % TABS.length
+      : e.key === "Home" ? 0
+      : e.key === "End" ? TABS.length - 1
+      : -1;
+    const next = TABS[to];
+    if (!next) return;
+    e.preventDefault();
+    setTab(next.id);
+    tabRefs.current[next.id]?.focus();
+  }
 
   const setCheck = (i: number, patch: Partial<Check>) =>
     setChecks(prev => prev.map((c, idx) => (idx === i ? { ...c, ...patch } : c)));
@@ -326,15 +354,28 @@ export function DoctorDialog({ open, onClose }: {
     ? null
     : allOk  ? { text: "All systems operational", color: "text-green-400",  bg: "bg-green-500/10  border-green-500/20"  }
     : hasErr ? { text: "Issues detected",          color: "text-red-400",    bg: "bg-red-500/10    border-red-500/20"    }
-    :          { text: "Check warnings above",     color: "text-yellow-400", bg: "bg-yellow-500/10 border-yellow-500/20" };
+    :          { text: "Some checks need attention",     color: "text-yellow-400", bg: "bg-yellow-500/10 border-yellow-500/20" };
 
   // `applicable` excludes tools with no role on this platform — systemctl and ss on macOS,
   // lsof and launchctl on Linux — which are absent by design rather than missing.
   const toolsMissing = tools.filter(t => t.applicable !== false && !t.available).length;
+  const toolsNoted   = tools.filter(t => t.available && t.note).length;
+
+  /** What each tab's label carries: how the checks under it went. */
+  const tabMark = (t: TabId) => {
+    if (t === "health") {
+      if (running) return <Loader2 size={12} className="animate-spin text-gray-500" />;
+      return summary ? statusIcon(allOk ? "ok" : hasErr ? "error" : "warn") : null;
+    }
+    if (!toolsLoaded) return null;
+    if (toolsMissing > 0) return <span className="text-[11px] font-semibold text-red-400">{toolsMissing} missing</span>;
+    if (toolsNoted > 0) return <span className="text-[11px] font-semibold text-yellow-500">{toolsNoted} limited</span>;
+    return statusIcon("ok");
+  };
 
   return (
     <>
-    <Dialog open={open} title="System Doctor" disableBackdropClose onClose={onClose} size="lg"
+    <Dialog open={open} title="System Doctor" disableBackdropClose onClose={onClose} size="xl" height="fill"
       footer={
         <button onClick={run} disabled={running}
           className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs text-gray-400 hover:text-white hover:bg-gray-800 transition-colors disabled:opacity-40"
@@ -344,118 +385,132 @@ export function DoctorDialog({ open, onClose }: {
         </button>
       }
     >
-      <div className="grid grid-cols-2 gap-4">
+      <div role="tablist" aria-label="System Doctor" onKeyDown={onTabKey}
+        className="flex gap-1 mb-4 -mt-1 border-b border-gray-800 shrink-0">
+        {TABS.map(t => (
+          <button
+            key={t.id}
+            ref={(el) => { tabRefs.current[t.id] = el; }}
+            type="button"
+            role="tab"
+            id={`${id}-tab-${t.id}`}
+            aria-selected={tab === t.id}
+            aria-controls={`${id}-panel-${t.id}`}
+            tabIndex={tab === t.id ? 0 : -1}
+            onClick={() => setTab(t.id)}
+            className={`flex items-center gap-2 px-4 py-2 text-sm font-medium border-b-2 transition-colors -mb-px pointer-coarse:min-h-11 ${
+              tab === t.id ? "border-amber-500 text-amber-400" : "border-transparent text-gray-500 hover:text-gray-200"
+            }`}
+          >
+            {t.label}
+            {tabMark(t.id)}
+          </button>
+        ))}
+      </div>
 
-        {/* ── Left column ── */}
-        <div className="space-y-4">
-
-          {/* System info */}
-          <Section label="Process">
-            {!systemStore.loaded ? (
-              <div className="flex items-center gap-2 py-3 text-xs text-gray-600">
-                <Loader2 size={13} className="animate-spin" /> Loading…
-              </div>
-            ) : (
-              <div className="py-3 space-y-2">
-                <div className="flex items-center gap-2.5">
-                  <User size={13} className="text-gray-500 shrink-0" />
-                  <span className="text-xs text-gray-400 w-16 shrink-0">User</span>
-                  <code className="text-xs font-mono text-gray-200">{systemStore.user}</code>
-                  <span className="text-[10px] text-gray-600 font-mono">(uid {systemStore.uid})</span>
+      {/* Each tab has the whole width, and scrolls on its own when it is longer than the dialog. */}
+      <div role="tabpanel" id={`${id}-panel-health`} aria-labelledby={`${id}-tab-health`}
+        hidden={tab !== "health"} className="flex-1 min-h-0 overflow-y-auto">
+        <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
+          <div className="space-y-4">
+            {/* System info */}
+            <Section label="Process">
+              {!systemStore.loaded ? (
+                <div className="flex items-center gap-2 py-3 text-xs text-gray-600">
+                  <Loader2 size={13} className="animate-spin" /> Loading…
                 </div>
-                <div className="flex items-center gap-2.5">
-                  {systemStore.isRoot
-                    ? <ShieldCheck size={13} className="text-amber-400 shrink-0" />
-                    : <ShieldAlert size={13} className="text-gray-600 shrink-0" />}
-                  <span className="text-xs text-gray-400 w-16 shrink-0">Privilege</span>
-                  {systemStore.isRoot
-                    ? <span className="text-xs font-medium text-amber-400">Root / elevated</span>
-                    : <span className="text-xs text-gray-500">Standard user — some features may be restricted</span>}
-                </div>
-                {configDir && (
+              ) : (
+                <div className="py-3 space-y-2">
                   <div className="flex items-center gap-2.5">
-                    <FolderOpen size={13} className="text-gray-500 shrink-0" />
-                    <span className="text-xs text-gray-400 w-16 shrink-0">Data dir</span>
-                    <code className="text-xs font-mono text-gray-300 break-all">{configDir}</code>
+                    <User size={13} className="text-gray-500 shrink-0" />
+                    <span className="text-xs text-gray-400 w-16 shrink-0">User</span>
+                    <code className="text-xs font-mono text-gray-200">{systemStore.user}</code>
+                    <span className="text-[10px] text-gray-600 font-mono">(uid {systemStore.uid})</span>
                   </div>
-                )}
-              </div>
-            )}
-          </Section>
-
-          {/* Services */}
-          <Section label="Services">
-            {serviceChecks.map((c, i) => <CheckRow key={i} check={c} />)}
-          </Section>
-
-          {/* Samba */}
-          <Section label="Samba">
-            {sambaChecks.map((c, i) => <CheckRow key={i} check={c} />)}
-          </Section>
-
-          {/* Compose sources — row opens the detail dialog where repair lives */}
-          <Section label="Stacks">
-            {composeCheck && (
-              <CheckRow
-                check={composeCheck}
-                onClick={composeCheck.status === "pending" ? undefined : () => setSourcesOpen(true)}
-              />
-            )}
-            {missingCheck && (
-              <CheckRow
-                check={missingCheck}
-                onClick={missingCheck.status === "pending" ? undefined : () => setMissingOpen(true)}
-              />
-            )}
-          </Section>
-
-          {/* macOS privacy: a warning, not an error, since only protected folders are affected */}
-          {fda && (
-            <Section label="macOS privacy">
-              <CheckRow check={{
-                label:  "Full Disk Access",
-                status: fda === "granted" ? "ok" : "warn",
-                detail: fda === "granted" ? "Granted to anpan-os" : "Not granted",
-              }} />
-              {fda === "denied" && (
-                <p className="pb-3 text-xs text-yellow-200/80 leading-snug">{launchKind === "manual" ? FDA_FIX_MANUAL : FDA_FIX_SERVICE}</p>
+                  <div className="flex items-center gap-2.5">
+                    {systemStore.isRoot
+                      ? <ShieldCheck size={13} className="text-amber-400 shrink-0" />
+                      : <ShieldAlert size={13} className="text-gray-600 shrink-0" />}
+                    <span className="text-xs text-gray-400 w-16 shrink-0">Privilege</span>
+                    {systemStore.isRoot
+                      ? <span className="text-xs font-medium text-amber-400">Root / elevated</span>
+                      : <span className="text-xs text-gray-500">Standard user — some features may be restricted</span>}
+                  </div>
+                  {configDir && (
+                    <div className="flex items-center gap-2.5">
+                      <FolderOpen size={13} className="text-gray-500 shrink-0" />
+                      <span className="text-xs text-gray-400 w-16 shrink-0">Data dir</span>
+                      <code className="text-xs font-mono text-gray-300 break-all">{configDir}</code>
+                    </div>
+                  )}
+                </div>
               )}
             </Section>
-          )}
 
-          {/* Summary */}
-          {summary && (
-            <div className={`px-4 py-2.5 rounded-xl border text-xs font-medium ${summary.color} ${summary.bg}`}>
-              {summary.text}
-            </div>
-          )}
+            {/* Services */}
+            <Section label="Services">
+              {serviceChecks.map((c, i) => <CheckRow key={i} check={c} />)}
+            </Section>
 
-        </div>
-
-        {/* ── Right column — External tools ── */}
-        <div>
-          <div className="flex items-center gap-1.5 mb-2">
-            <Terminal size={10} className="text-gray-600" />
-            <p className="text-[10px] font-semibold text-gray-600 uppercase tracking-widest">
-              External tools
-              {tools && toolsMissing > 0 && (
-                <span className="ml-2 text-red-500 normal-case">{toolsMissing} missing</span>
-              )}
-            </p>
+            {/* Samba */}
+            <Section label="Samba">
+              {sambaChecks.map((c, i) => <CheckRow key={i} check={c} />)}
+            </Section>
           </div>
-          <div className="bg-gray-950 border border-gray-800 rounded-xl px-4">
-            {!toolsLoaded || (running && tools.length === 0) ? (
-              <div className="flex items-center gap-2 py-4 text-xs text-gray-600">
-                <Loader2 size={13} className="animate-spin" /> Checking binaries…
+          <div className="space-y-4">
+            {/* Compose sources — row opens the detail dialog where repair lives */}
+            <Section label="Stacks">
+              {composeCheck && (
+                <CheckRow
+                  check={composeCheck}
+                  onClick={composeCheck.status === "pending" ? undefined : () => setSourcesOpen(true)}
+                />
+              )}
+              {missingCheck && (
+                <CheckRow
+                  check={missingCheck}
+                  onClick={missingCheck.status === "pending" ? undefined : () => setMissingOpen(true)}
+                />
+              )}
+            </Section>
+
+            {/* macOS privacy: a warning, not an error, since only protected folders are affected */}
+            {fda && (
+              <Section label="macOS privacy">
+                <CheckRow check={{
+                  label:  "Full Disk Access",
+                  status: fda === "granted" ? "ok" : "warn",
+                  detail: fda === "granted" ? "Granted to anpan-os" : "Not granted",
+                }} />
+                {fda === "denied" && (
+                  <p className="pb-3 text-xs text-yellow-200/80 leading-snug">{launchKind === "manual" ? FDA_FIX_MANUAL : FDA_FIX_SERVICE}</p>
+                )}
+              </Section>
+            )}
+
+            {/* Summary */}
+            {summary && (
+              <div className={`px-4 py-2.5 rounded-xl border text-xs font-medium ${summary.color} ${summary.bg}`}>
+                {summary.text}
               </div>
-            ) : tools.length === 0 ? (
-              <p className="py-4 text-xs text-gray-600">Could not load tool info.</p>
-            ) : (
-              tools.map(t => <ToolRow key={t.id} tool={t} />)
             )}
           </div>
         </div>
+      </div>
 
+      <div role="tabpanel" id={`${id}-panel-tools`} aria-labelledby={`${id}-tab-tools`}
+        hidden={tab !== "tools"} className="flex-1 min-h-0 overflow-y-auto">
+        <div className="bg-gray-950 border border-gray-800 rounded-xl px-4">
+          {!toolsLoaded || (running && tools.length === 0) ? (
+            <div className="flex items-center gap-2 py-4 text-xs text-gray-600">
+              <Loader2 size={13} className="animate-spin" /> Checking binaries…
+            </div>
+          ) : tools.length === 0 ? (
+            <p className="py-4 text-xs text-gray-600">Could not load tool info.</p>
+          ) : (
+            tools.map(t => <ToolRow key={t.id} tool={t} />)
+          )}
+        </div>
       </div>
     </Dialog>
 

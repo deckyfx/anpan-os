@@ -17,7 +17,7 @@
 import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath, stat, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { compressToZip, extractArchive, workspaceOptions, type ArchiveLimits, type ArchiveReporter } from "../archives";
+import { compressArchive, extractArchive, workspaceOptions, type ArchiveLimits, type ArchiveReporter, type CreateFormat, type ExtractMode } from "../archives";
 import {
   EnvFileError, MAX_ENV_FILE_BYTES, assertEnvFileName, envTextOf, readEnvFileBytes, readEnvFileWithId, removeEnvFile, writeEnvFile,
   type FileId,
@@ -131,12 +131,14 @@ function hostFor(ctx: ArchiveJob): WorkerHost {
 /**
  * Run an archive operation writing into `destDir`: in a worker as the folder's owner, or in
  * this process for a folder of root's (held as described in the module comment). Resolves
- * with the path of what it made, under `destDir` as given.
+ * with the path of what it made, under `destDir` as given; or, when `intoDest` (an
+ * extraction straight into the folder, see ExtractMode), with `destDir` itself.
  */
 async function archiveAsOwner(
   ctx: ArchiveJob, destDir: string,
   request: WorkerRequest,
   here: (dest: string) => Promise<string>,
+  intoDest = false,
 ): Promise<string> {
   let held: HeldFolder;
   try {
@@ -150,9 +152,11 @@ async function archiveAsOwner(
       await held.close();
       ctx.log(`Working as ${who.name ?? `uid ${who.uid}`}, the destination folder's owner`);
       const path = await runInWorker(who, request, hostFor(ctx));
-      // Only ever logged and returned, but a worker's word is checked all the same.
-      if (path === null || dirname(path) !== resolve(destDir)) throw new JobError("The file worker reported a result outside the destination folder");
-      return path;
+      // Only ever logged and returned, but a worker's word is checked all the same: one new
+      // entry in the folder, or the folder itself for what went straight into it.
+      const expected = intoDest ? path === resolve(destDir) : path !== null && dirname(path) === resolve(destDir);
+      if (path === null || !expected) throw new JobError("The file worker reported a result outside the destination folder");
+      return intoDest ? destDir : path;
     }
     let workIn = held.path;
     if (!held.pinned && process.geteuid?.() === 0) {
@@ -165,7 +169,9 @@ async function archiveAsOwner(
       }
       workIn = trusted;
     }
-    return join(destDir, basename(await here(workIn)));
+    // Done through the held folder's own path: given back under `destDir` as the caller named it.
+    const made = await here(workIn);
+    return intoDest ? destDir : join(destDir, basename(made));
   } finally {
     await held.close();
   }
@@ -173,18 +179,20 @@ async function archiveAsOwner(
 
 /** {@link extractArchive}, done as the destination folder's owner. */
 export function extractAsOwner(
-  ctx: ArchiveJob, archive: string, destDir: string, limits: ArchiveLimits, root: string,
+  ctx: ArchiveJob, archive: string, destDir: string, limits: ArchiveLimits, root: string, password: string | null = null,
+  mode: ExtractMode = "folder",
 ): Promise<string> {
-  return archiveAsOwner(ctx, destDir, { op: "extract", archive, destDir, limits, root },
-    dest => extractArchive(ctx, archive, dest, limits, root));
+  return archiveAsOwner(ctx, destDir, { op: "extract", archive, destDir, limits, root, password, mode },
+    dest => extractArchive(ctx, archive, dest, limits, root, password, mode), mode === "here");
 }
 
-/** {@link compressToZip}, done as the destination folder's owner. */
+/** {@link compressArchive}, done as the destination folder's owner. */
 export function compressAsOwner(
   ctx: ArchiveJob, sources: string[], destDir: string, limits: ArchiveLimits, root: string,
+  format: CreateFormat = "zip", password: string | null = null,
 ): Promise<string> {
-  return archiveAsOwner(ctx, destDir, { op: "compress", sources, destDir, limits, root },
-    dest => compressToZip(ctx, sources, dest, limits, root));
+  return archiveAsOwner(ctx, destDir, { op: "compress", sources, destDir, limits, root, format, password },
+    dest => compressArchive(ctx, sources, dest, limits, root, format, password));
 }
 
 /** The env file operations, as a worker is asked to do them. */

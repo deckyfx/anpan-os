@@ -12,7 +12,7 @@
  * beyond the job's log, its commit and its reported outcome.
  */
 import { isAbsolute } from "node:path";
-import type { ArchiveLimits } from "../archives";
+import { CREATE_FORMATS, EXTRACT_MODES, type ArchiveLimits, type CreateFormat, type ExtractMode } from "../archives";
 import { isFileId, type FileId } from "../env-files";
 
 /** The user a worker runs as: its uid, primary gid and supplementary groups. */
@@ -31,8 +31,9 @@ export interface Identity {
  * absolute is not one (see isRequest).
  */
 export type WorkerRequest =
-  | { op: "extract"; archive: string; destDir: string; limits: ArchiveLimits; root: string }
-  | { op: "compress"; sources: string[]; destDir: string; limits: ArchiveLimits; root: string }
+  /** `password` opens an encrypted archive; it travels on the worker's pipe, never on a command line. */
+  | { op: "extract"; archive: string; destDir: string; limits: ArchiveLimits; root: string; password: string | null; mode: ExtractMode }
+  | { op: "compress"; sources: string[]; destDir: string; limits: ArchiveLimits; root: string; format: CreateFormat; password: string | null }
   /** Write an env file: a new file renamed over the old (see writeEnvFile). */
   | { op: "write-env"; dir: string; name: string; content: string }
   /**
@@ -129,10 +130,14 @@ function isRequest(value: unknown): value is WorkerRequest {
   if (!isRecord(value)) return false;
   switch (value.op) {
     case "extract":
-      return isString(value.archive) && isString(value.destDir) && isLimits(value.limits) && isString(value.root);
+      return isString(value.archive) && isString(value.destDir) && isLimits(value.limits) && isString(value.root)
+        && (value.password === null || isString(value.password))
+        && (EXTRACT_MODES as readonly unknown[]).includes(value.mode);
     case "compress":
       return Array.isArray(value.sources) && value.sources.every(isString)
-        && isString(value.destDir) && isLimits(value.limits) && isString(value.root);
+        && isString(value.destDir) && isLimits(value.limits) && isString(value.root)
+        && (CREATE_FORMATS as readonly unknown[]).includes(value.format)
+        && (value.password === null || isString(value.password));
     case "write-env":
       return isAbsolutePath(value.dir) && isString(value.name) && isString(value.content);
     case "remove-env":

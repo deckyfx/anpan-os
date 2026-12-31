@@ -107,7 +107,7 @@ describe("protocol", () => {
   test("a limit is any finite number from zero up (a size set in gigabytes is not whole bytes); an id is a whole number", () => {
     const limits = (maxBytes: number) => ({ maxEntries: 100, maxBytes, maxTarFileBytes: 1024 });
     const hello = (l: object, as: object = me) => JSON.stringify({
-      as, drop: false, request: { op: "extract", archive: "/a.zip", destDir: "/d", limits: l, root: "/" },
+      as, drop: false, request: { op: "extract", archive: "/a.zip", destDir: "/d", limits: l, root: "/", password: null, mode: "folder" },
     });
     // extract_max_gb = 0.1
     expect(parseHello(hello(limits(0.1 * 1024 ** 3)))).not.toBeNull();
@@ -574,6 +574,31 @@ describe("archives through the worker", () => {
     // Run as root, the folder is root's own and the work stays in this process, unannounced.
     expect(job.lines.some(l => l.startsWith("Working as "))).toBe(process.geteuid?.() !== 0);
     expect(readdirSync(dest).sort()).toEqual(["photos", "photos.zip"]);
+  });
+
+  test("extract here: the entries go straight into the folder beside what is there, and the job ends well", async () => {
+    const archive = join(dest, "loose.zip");
+    await Bun.write(archive, makeZip([{ name: "a.txt", data: "from the archive" }, { name: "b.txt", data: "b" }]));
+    await Bun.write(join(dest, "a.txt"), "already here");
+    const job = fakeJob();
+    // The result is the folder itself, which the check of the worker's word must accept.
+    expect(await extractAsOwner(job, archive, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here")).toBe(dest);
+    expect(readdirSync(dest).sort()).toEqual(["a (2).txt", "a.txt", "b.txt", "loose.zip"]);
+    expect(await Bun.file(join(dest, "a.txt")).text()).toBe("already here");
+    expect(await Bun.file(join(dest, "a (2).txt")).text()).toBe("from the archive");
+  });
+
+  test("extract here in this process (a folder of root's): the result is the folder as named", async () => {
+    const archive = join(dest, "loose.zip");
+    await Bun.write(archive, makeZip([{ name: "x.txt", data: "x" }]));
+    const who = spyOn(client, "workerIdentityFor").mockResolvedValue(null);
+    try {
+      // Not the held folder's /proc name, nor anything under the folder.
+      expect(await extractAsOwner(fakeJob(), archive, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here")).toBe(dest);
+    } finally {
+      who.mockRestore();
+    }
+    expect(await Bun.file(join(dest, "x.txt")).text()).toBe("x");
   });
 
   test("compress: the zip is written and named as in-process", async () => {

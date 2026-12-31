@@ -10,7 +10,7 @@
  *   const report = await commands.doctor();
  */
 
-import { EXTRA_BIN_DIRS, PLATFORM, SYSTEM_PATH, type Platform } from "./platform";
+import { ADMIN_TOOL_PATH, EXTRA_BIN_DIRS, PLATFORM, SYSTEM_PATH, type Platform } from "./platform";
 
 export interface ToolDef {
   /** Human-readable name shown in doctor output. */
@@ -28,6 +28,11 @@ export interface ToolDef {
    * otherwise the doctor could report one that its user then refuses to run.
    */
   searchPath?: string;
+  /**
+   * What is missing from an installed tool that still works in part, asked fresh each time the
+   * doctor runs, or null when nothing is. 7-Zip without its RAR decoder is one.
+   */
+  caveat?: () => Promise<string | null>;
 }
 
 /** All external binaries the app may invoke. Keys are stable identifiers. */
@@ -204,6 +209,26 @@ const TOOLS = {
       darwin: "brew install ffmpeg",
     },
   },
+  sevenzip: {
+    name:        "7-Zip",
+    description: "Archives beyond zip and tar: RAR, 7z, and password-protected archives",
+    feature:     "file manager — extract RAR and 7z, create 7z, and archives with a password (optional)",
+    binary:      { linux: "7z", darwin: "7zz" },
+    // Run as root on archives from anywhere in the files root: only from where an
+    // administrator installs it (see ADMIN_TOOL_PATH), and run by the full path found there.
+    searchPath:  ADMIN_TOOL_PATH,
+    installHint: {
+      // Debian and Ubuntu leave the RAR decoder out of 7zip; 7zip-rar adds it.
+      linux:  "apt install 7zip 7zip-rar  /  dnf install 7zip",
+      darwin: "brew install sevenzip",
+    },
+    // Imported here, not at the top: archive-7z needs this module first.
+    caveat: async () => {
+      const sevenZip = await import("./archive-7z");
+      sevenZip.forgetSevenZip(); // just installed, perhaps: the reason the doctor is open
+      return sevenZip.sevenZipCaveat();
+    },
+  },
 } as const satisfies Record<string, ToolDef>;
 
 export type ToolId = keyof typeof TOOLS;
@@ -227,6 +252,8 @@ export interface DoctorResult {
   applicable:  boolean;
   available:   boolean;
   installHint: string;
+  /** What an installed tool lacks although it works in part (see ToolDef.caveat), or null. */
+  note:        string | null;
 }
 
 // ─── Registry singleton ───────────────────────────────────────────────────────
@@ -291,6 +318,19 @@ class CommandRegistry {
     return (await this.isAvailable(id)) ? this.bin(id) : undefined;
   }
 
+  /**
+   * The full path of the tool's binary, as the availability check finds it, or null. For a
+   * tool to be run by the file worker (whose PATH is SYSTEM_PATH alone) or that must be the
+   * very file the check accepted.
+   */
+  locate(id: ToolId): string | null {
+    const binary = this.bin(id);
+    if (!binary) return null;
+    const { searchPath } = this.tools[id] as ToolDef;
+    if (searchPath !== undefined) return Bun.which(binary, { PATH: searchPath });
+    return Bun.which(binary) ?? Bun.which(binary, { PATH: EXTRA_BIN_DIRS.join(":") });
+  }
+
   /** Discard cached availability — used by the doctor so a fresh install is picked up. */
   refresh(): void {
     this.availability.clear();
@@ -321,14 +361,17 @@ class CommandRegistry {
         const binary = this.bin(id);
         const hints  = def.installHint as Partial<Record<Platform, string>>;
         const hint   = hints[PLATFORM] ?? hints.linux ?? "See documentation";
+        const available = await this.isAvailable(id);
+        const { caveat } = def as ToolDef;
         return {
           id,
           name:        def.name,
           feature:     def.feature,
           binary,
           applicable:  binary !== undefined,
-          available:   await this.isAvailable(id),
+          available,
           installHint: hint,
+          note:        available && caveat ? await caveat() : null,
         };
       }),
     );

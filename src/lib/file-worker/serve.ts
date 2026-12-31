@@ -6,7 +6,7 @@
  * runs in-process for folders of root's, and reports on stdout. Nothing here decides what
  * may be touched: that is the kernel's job, since the worker has only its user's rights.
  */
-import { compressToZip, extractArchive, type ArchiveReporter } from "../archives";
+import { compressArchive, extractArchive, type ArchiveReporter } from "../archives";
 import { EnvFileError, envTextOf, readEnvFileBytes, removeEnvFile, writeEnvFile } from "../env-files";
 import { JobError } from "../jobs";
 import { dropTo, identityProblem } from "./identity";
@@ -34,6 +34,18 @@ async function finish(message: WorkerMessage, code: number): Promise<never> {
 class WorkerReporter implements ArchiveReporter {
   private cancelled = false;
   private pendingCommit: ((ok: boolean) => void) | null = null;
+  /** Aborted with the cancel, so a 7-Zip run stops with it (see ArchiveReporter.signal). */
+  private readonly abort = new AbortController();
+
+  get signal(): AbortSignal {
+    return this.abort.signal;
+  }
+
+  /** Cancelled from now on, and whatever runs on the job's behalf is stopped. */
+  private markCancelled(): void {
+    this.cancelled = true;
+    this.abort.abort();
+  }
 
   step(text: string): void {
     send({ type: "step", text });
@@ -56,13 +68,13 @@ class WorkerReporter implements ArchiveReporter {
     });
     this.pendingCommit = null;
     if (!ok) {
-      this.cancelled = true;
+      this.markCancelled();
       throw new JobError("Cancelled");
     }
   }
 
   cancel(): void {
-    this.cancelled = true;
+    this.markCancelled();
   }
 
   answerCommit(ok: boolean): void {
@@ -70,7 +82,7 @@ class WorkerReporter implements ArchiveReporter {
   }
 
   endOfInput(): void {
-    this.cancelled = true;
+    this.markCancelled();
     this.pendingCommit?.(false);
   }
 }
@@ -82,9 +94,9 @@ type Performed = Omit<Extract<WorkerMessage, { type: "result" }>, "type">;
 async function perform(request: WorkerRequest, reporter: WorkerReporter): Promise<Performed> {
   switch (request.op) {
     case "extract":
-      return { path: await extractArchive(reporter, request.archive, request.destDir, request.limits, request.root) };
+      return { path: await extractArchive(reporter, request.archive, request.destDir, request.limits, request.root, request.password, request.mode) };
     case "compress":
-      return { path: await compressToZip(reporter, request.sources, request.destDir, request.limits, request.root) };
+      return { path: await compressArchive(reporter, request.sources, request.destDir, request.limits, request.root, request.format, request.password) };
     // The server may have gone (or given up) while the identity was checked; an env file
     // change it can no longer hear about is not started. One under way is not interrupted.
     case "write-env":

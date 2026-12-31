@@ -129,9 +129,9 @@ describe("extract", () => {
 
   test("refuses at once: not an archive this reads, a missing file, a missing destination", async () => {
     const dir = scratch("e3");
-    await Bun.write(join(dir, "a.rar"), "rar");
+    await Bun.write(join(dir, "a.xz"), "xz");
     await Bun.write(join(dir, "a.zip"), makeZip([{ name: "x", data: "x" }]));
-    expect(await post("extract", { path: join(dir, "a.rar"), dest: dir })).toMatchObject({ status: 422 });
+    expect(await post("extract", { path: join(dir, "a.xz"), dest: dir })).toMatchObject({ status: 422 });
     expect(await post("extract", { path: join(dir, "nope.zip"), dest: dir })).toMatchObject({ status: 404 });
     expect(await post("extract", { path: dir, dest: dir })).toMatchObject({ status: 404 });
     expect(await post("extract", { path: join(dir, "a.zip"), dest: join(dir, "nope") })).toMatchObject({ status: 404 });

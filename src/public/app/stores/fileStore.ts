@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
 import type { FileEntry, ViewMode, UploadItem, CtxMenu, SambaShare, ShareBackend, FileBrowserConfig } from "../pages/files/types";
-import { ListingGate, normalizePath, parentPath, rangeSelection, type ListingToken } from "../pages/files/helpers";
+import { ListingGate, normalizePath, parentPath, rangeSelection, type ArchiveSupport, type ListingToken } from "../pages/files/helpers";
+import type { ExtractMode } from "../../../lib/archives";
 import { joinName } from "../pages/files/batch-rename";
 import type { BatchItemResult } from "../../../lib/rename-batch";
 import { listingCache, nextReadMark, sortEntries } from "../pages/files/listing-cache";
@@ -10,6 +11,7 @@ import { UploadControl, newUploadId, uploadInChunks } from "../lib/chunked-uploa
 import { readStartAnswer, useJobsStore } from "./jobsStore";
 import { useViewOptionsStore } from "./viewOptionsStore";
 import { arrange, displayOrder, foldedGroups } from "../pages/files/view-options";
+import { applyMessage, startProgress, type TransferMessage, type TransferProgress } from "../pages/files/transfer-progress";
 
 function debounce<T extends unknown[]>(fn: (...args: T) => void, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -261,6 +263,15 @@ interface FileState {
   // ── Archive ───────────────────────────────────────────────────────────────
   /** The compress or extract job shown in a dialog; it runs on the server either way. */
   archiveJob: { id: string; title: string } | null;
+  /** What the server's archive support is (7-Zip installed, and with a RAR decoder); null until asked. */
+  archiveSupport: ArchiveSupport | null;
+  /** An archive waiting for its password before it is extracted (the unlock dialog). */
+  archivePassword: { entry: FileEntry; dest: string; mode: ExtractMode } | null;
+  /**
+   * Entries waiting to be compressed with a password (the dialog that sets one), and the
+   * folder the archive goes into: the one on screen when the dialog opened.
+   */
+  compressWithPassword: { paths: string[]; dest: string } | null;
 
   // ── Clipboard / copy-move ────────────────────────────────────────────────
   clipboard:        { op: "copy" | "cut"; paths: string[] } | null;
@@ -274,6 +285,8 @@ interface FileState {
     percent?: number;
     /** Set when the operation stopped on an existing output — runs it again, replacing. */
     onReplace?: () => void;
+    /** A copy or move: its sources, each with its state, for the dialog's list and bar. */
+    transfer?: TransferProgress;
   } | null;
 
   // ── Folder sizes ─────────────────────────────────────────────────────────
@@ -383,9 +396,32 @@ interface FileState {
   cancelUpload:     () => void;
   handleChmod:      () => Promise<void>;
   /** Zip `paths` into the current folder, as a server job. */
-  compress:         (paths: string[]) => Promise<void>;
-  /** Extract `entry` into a new folder in `dest` (the current folder by default), as a server job. */
-  extract:          (entry: FileEntry, dest?: string) => Promise<void>;
+  /**
+   * Compress `paths` in `format` (zip by default), with `password` (a zip or 7z, through
+   * 7-Zip), into `dest` (the folder on screen by default). Resolves with null once the job
+   * has started, else with why it did not (also shown as a toast).
+   */
+  compress:         (paths: string[], format?: "zip" | "tar" | "tar.gz" | "7z", password?: string, dest?: string) => Promise<string | null>;
+  /** Ask the server once whether 7-Zip is there; the menu offers RAR, 7z and passwords by it. */
+  loadArchiveSupport: () => Promise<void>;
+  /**
+   * Extract `entry` into `dest` (the folder on screen by default), in a folder named after it
+   * or (`mode` "here") straight in, asking for its password first when it needs one: an
+   * archive that does opens the unlock dialog instead.
+   */
+  requestExtract:   (entry: FileEntry, dest?: string, mode?: ExtractMode) => Promise<void>;
+  /**
+   * Whether `password` opens the archive the unlock dialog is for; when it does, the extract
+   * starts and the dialog closes. Null when it opens it, else what to say.
+   */
+  unlockArchive:    (password: string) => Promise<string | null>;
+  setArchivePassword:     (v: FileState["archivePassword"]) => void;
+  setCompressWithPassword: (v: FileState["compressWithPassword"]) => void;
+  /**
+   * Extract `entry` into `dest` (the current folder by default) as a server job: in a new
+   * folder named after it, or with `mode` "here" its top entries straight into `dest`.
+   */
+  extract:          (entry: FileEntry, dest?: string, password?: string, mode?: ExtractMode) => Promise<void>;
 
   // Clipboard / copy-move
   setClipboard:          (op: "copy" | "cut", paths: string[]) => void;
@@ -539,11 +575,12 @@ function catchUpOnScreen(): void {
  * is still the one on screen. Watched through the jobs store rather than the dialog, so the
  * listing catches up even when the dialog was closed while the job ran.
  */
-function showArchiveJob(data: unknown, error: unknown, dest: string): void {
+function showArchiveJob(data: unknown, error: unknown, dest: string): string | null {
   const answer = readStartAnswer(data, error);
   if (!answer.started || !answer.job) {
-    useToastStore.getState().push(answer.error ?? "The request failed", "error");
-    return;
+    const why = answer.error ?? "The request failed";
+    useToastStore.getState().push(why, "error");
+    return why;
   }
   const job = answer.job;
   archiveJobDirs.set(job.id, dest);
@@ -553,6 +590,7 @@ function showArchiveJob(data: unknown, error: unknown, dest: string): void {
   // jobs store over the live stream, before the request that started it has answered; that
   // end was the only notification, so the state as it is now is checked once here.
   settleArchiveJobs(useJobsStore.getState().jobs);
+  return null;
 }
 
 /**
@@ -626,6 +664,9 @@ export const useFileStore = create<FileState>((set, get) => ({
   infoTarget: null,
 
   archiveJob: null,
+  archiveSupport: null,
+  archivePassword: null,
+  compressWithPassword: null,
 
   clipboard:        null,
   opProgress: null,
@@ -1124,18 +1165,55 @@ export const useFileStore = create<FileState>((set, get) => ({
     } catch { /* ignore */ }
   },
 
-  compress: async (paths) => {
-    if (!paths.length) return;
-    const dest = get().currentPath;
-    const { data, error } = await api.api.files.compress.post({ paths, dest });
-    showArchiveJob(data, error, dest);
+  compress: async (paths, format = "zip", password, dest = get().currentPath) => {
+    if (!paths.length) return "Nothing to compress";
+    const { data, error } = await api.api.files.compress.post({ paths, dest, format, ...(password ? { password } : {}) });
+    return showArchiveJob(data, error, dest);
   },
 
-  extract: async (entry, dest) => {
+  loadArchiveSupport: async () => {
+    if (get().archiveSupport) return;
+    try {
+      const { data, error } = await api.api.files["archive-support"].get();
+      const answer = data as { sevenZip?: unknown; rar?: unknown } | null;
+      // Kept only when the server answered: a failed ask is asked again the next time.
+      if (!error && typeof answer?.sevenZip === "boolean") {
+        set({ archiveSupport: { sevenZip: answer.sevenZip, rar: answer.rar === true } });
+      }
+    } catch {
+      // Not known: the menu offers what Bun does on its own.
+    }
+  },
+
+  requestExtract: async (entry, dest, mode = "folder") => {
+    const target = normalizePath(dest ?? get().currentPath);
+    const probe = await probeAnswer(entry.path, null);
+    if ("error" in probe) { useToastStore.getState().push(probe.error, "error"); return; }
+    if (probe.needsPassword) { set({ archivePassword: { entry, dest: target, mode } }); return; }
+    await get().extract(entry, target, undefined, mode);
+  },
+
+  unlockArchive: async (password) => {
+    const pending = get().archivePassword;
+    if (!pending) return null;
+    const probe = await probeAnswer(pending.entry.path, password);
+    // Cancelled (or another archive asked) while the password was checked: nothing more.
+    if (get().archivePassword !== pending) return null;
+    if ("error" in probe) return probe.error;
+    if (probe.passwordOk === false) return "Wrong password";
+    set({ archivePassword: null });
+    await get().extract(pending.entry, pending.dest, password, pending.mode);
+    return null;
+  },
+
+  setArchivePassword:      (archivePassword)      => set({ archivePassword }),
+  setCompressWithPassword: (compressWithPassword) => set({ compressWithPassword }),
+
+  extract: async (entry, dest, password, mode = "folder") => {
     // Spelled as currentPath is (no trailing slash, no doubled ones), so the refresh when the
     // job ends recognises "/data/" from the picker as the "/data" on screen.
     const target = normalizePath(dest ?? get().currentPath);
-    const { data, error } = await api.api.files.extract.post({ path: entry.path, dest: target });
+    const { data, error } = await api.api.files.extract.post({ path: entry.path, dest: target, mode, ...(password ? { password } : {}) });
     showArchiveJob(data, error, target);
   },
 
@@ -1163,9 +1241,9 @@ export const useFileStore = create<FileState>((set, get) => ({
     // Checked and taken in one step, before any await, so two starts cannot both pass.
     if (progressBusy(get().opProgress)) return false;
     const title = op === "copy" ? `Copying ${paths.length} item(s)…` : `Moving ${paths.length} item(s)…`;
-    set({ opProgress: { title, logs: [], done: false, error: "" } });
+    set({ opProgress: { title, logs: [], done: false, error: "", transfer: startProgress(op, paths, destination, get().entries) } });
 
-    type SSEEvent = { data: { log?: string; ok?: boolean; error?: string; end?: boolean } };
+    type SSEEvent = { data: TransferMessage & { ok?: boolean; end?: boolean } };
     /** What the stream has said so far. */
     const heard: TransferHeard = { ok: false, errors: [], end: false };
     const finish = (error = "") => set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, done: true, error } : null }));
@@ -1196,6 +1274,9 @@ export const useFileStore = create<FileState>((set, get) => ({
       for await (const event of data as AsyncIterable<SSEEvent>) {
         const m = event.data;
         if (!m) continue;
+        // The list and the bar follow every message: a source starting, done or failed, and
+        // the file the copy is on.
+        set((s) => (s.opProgress?.transfer ? { opProgress: { ...s.opProgress, transfer: applyMessage(s.opProgress.transfer, m) } } : {}));
         if (m.log !== undefined) {
           set((s) => ({ opProgress: s.opProgress ? { ...s.opProgress, logs: [...s.opProgress.logs, m.log!] } : null }));
         }
@@ -1684,6 +1765,21 @@ export function wrapCancelledMessage(name: string): string {
 async function uncertainFolder(folder: string, name: string): Promise<string> {
   await refreshAfterChange([folder], []);
   return `No answer came from the server: whether "${name}" was made is not known, and nothing was moved. The folder has been read again.`;
+}
+
+/** What the server found looking at an archive before it is extracted (see archive-probe). */
+type ProbeAnswer = { needsPassword: boolean; passwordOk: boolean | null } | { error: string };
+
+/** Ask the server whether `path` needs a password, and with one, whether it opens it. */
+async function probeAnswer(path: string, password: string | null): Promise<ProbeAnswer> {
+  try {
+    const { data, error } = await api.api.files["archive-probe"].post({ path, ...(password ? { password } : {}) });
+    if (error) return { error: answerError(error.value, "Could not read the archive") };
+    const d = data as { needsPassword?: unknown; passwordOk?: unknown } | null;
+    return { needsPassword: d?.needsPassword === true, passwordOk: typeof d?.passwordOk === "boolean" ? d.passwordOk : null };
+  } catch {
+    return { error: "Connection lost" };
+  }
 }
 
 /** A New folder whose answer was lost: the folder is read again, so what happened shows. */

@@ -4,7 +4,7 @@ import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
-  DEFAULT_ARCHIVE_LIMITS, archiveKind, archiveStem, compressToZip, extractArchive, listTar, listZip,
+  DEFAULT_ARCHIVE_LIMITS, archiveKind, archiveStem, compressToZip, entryThroughLink, extractArchive, freeNames, listTar, listZip,
   diskSpace, listWithin, openFiles, workspaceOptions, openWithin, parseOpenFilesLimit, publishDir, publishFile, reserveUniquePath, sanitizeExtracted, spareDescriptors, unsafeEntryName, type ArchiveLimits,
 } from "../src/lib/archives";
 import { JobError } from "../src/lib/jobs";
@@ -58,6 +58,17 @@ function tree(dir: string, prefix = ""): string[] {
 
 const limits = (patch: Partial<ArchiveLimits>): ArchiveLimits => ({ ...DEFAULT_ARCHIVE_LIMITS, ...patch });
 
+/** Whether the temporary folder's filesystem ignores case (macOS's default does; tmpfs does not). */
+const caseInsensitiveTmp = (() => {
+  const probe = mkdtempSync(join(tmpdir(), "anpan-case-"));
+  try {
+    writeFileSync(join(probe, "Probe"), "");
+    return existsSync(join(probe, "pROBE"));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+
 describe("names", () => {
   test("entry names that leave the folder are refused, harmless ones pass", () => {
     for (const bad of ["../x", "a/../../x", "/etc/passwd", "..\\x", "a\\..\\..\\x", "\\x", "C:\\x", "c:x", "a\0b", ""]) {
@@ -73,7 +84,10 @@ describe("names", () => {
     expect(archiveKind("a.tar.gz")).toBe("tar.gz");
     expect(archiveKind("a.tgz")).toBe("tar.gz");
     expect(archiveKind("a.tar")).toBe("tar");
-    expect(archiveKind("a.rar")).toBeNull();
+    // 7z and rar are extracted through 7-Zip, where it is installed.
+    expect(archiveKind("a.rar")).toBe("rar");
+    expect(archiveKind("B.7Z")).toBe("7z");
+    expect(archiveKind("a.xz")).toBeNull();
     expect(archiveKind("a.gz")).toBeNull();
     expect(archiveStem("photos.tar.gz")).toBe("photos");
     expect(archiveStem("photos.zip")).toBe("photos");
@@ -271,10 +285,130 @@ describe("extract", () => {
     expect(statSync(out).mode & 0o777).toBe(0o777 & ~process.umask());
   });
 
-  test("an archive holding one folder gives that folder, not folder/folder", async () => {
-    const path = await put("release-1.2.tar.gz", Bun.gzipSync(makeTar([{ name: "app", type: "5" }, { name: "app/run.sh", data: "#!/bin/sh\n", mode: 0o755 }])));
+  test("an archive holding one folder of its own name gives that folder, not folder/folder", async () => {
+    const path = await put("app.tar.gz", Bun.gzipSync(makeTar([{ name: "app", type: "5" }, { name: "app/run.sh", data: "#!/bin/sh\n", mode: 0o755 }])));
     expect(await extractArchive(ctx, path, dest)).toBe(join(dest, "app"));
     expect(statSync(join(dest, "app", "run.sh")).mode & 0o777).toBe(0o755);
+  });
+
+  test("an archive holding one folder of another name goes into a folder named after the archive", async () => {
+    // "Extract to release-1.2/" means that folder, whatever the archive holds.
+    const path = await put("release-1.2.tar.gz", Bun.gzipSync(makeTar([{ name: "app", type: "5" }, { name: "app/run.sh", data: "#!/bin/sh\n" }])));
+    expect(await extractArchive(ctx, path, dest)).toBe(join(dest, "release-1.2"));
+    expect(tree(dest)).toEqual(["release-1.2/", "release-1.2/app/", "release-1.2/app/run.sh"]);
+  });
+
+  test("here: the top entries go straight into the folder, numbered beside what is there, nothing replaced", async () => {
+    const path = await put("loose.zip", makeZip([
+      { name: "a.txt", data: "from the archive" }, { name: "notes/" }, { name: "notes/n.txt", data: "n" },
+      { name: "b.txt", data: "b" }, { name: "link", symlinkTo: "b.txt" },
+    ]));
+    await Bun.write(join(dest, "a.txt"), "already here");
+    mkdirSync(join(dest, "notes"));
+    expect(await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here")).toBe(dest);
+    expect(tree(dest)).toEqual(["a (2).txt", "a.txt", "b.txt", "link", "notes/", "notes (2)/", "notes (2)/n.txt"]);
+    expect(readFileSync(join(dest, "a.txt"), "utf8")).toBe("already here");
+    expect(readFileSync(join(dest, "a (2).txt"), "utf8")).toBe("from the archive");
+    expect(readlinkSync(join(dest, "link"))).toBe("b.txt");
+    // Nothing of the workspace is left behind.
+    expect(workspaceIn(".anpan-extract-")).toBe("");
+  });
+
+  test("here: a link to an entry that is renamed beside what is there follows it, never the file already there", async () => {
+    const path = await put("linked.tar", makeTar([
+      { name: "a.txt", data: "from the archive" },
+      { name: "to-a", type: "2", linkname: "a.txt" },
+      { name: "d", type: "5" }, { name: "d/x", data: "x" }, { name: "d/up-a", type: "2", linkname: "../a.txt" }, { name: "d/self-x", type: "2", linkname: "x" },
+      { name: "to-dx", type: "2", linkname: "d/x" },
+      { name: "kept", type: "2", linkname: "plain.txt" }, { name: "plain.txt", data: "p" },
+    ]));
+    await Bun.write(join(dest, "a.txt"), "already here");
+    mkdirSync(join(dest, "d"));
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(readlinkSync(join(dest, "to-a"))).toBe("a (2).txt");
+    expect(readFileSync(join(dest, "to-a"), "utf8")).toBe("from the archive");
+    expect(readlinkSync(join(dest, "d (2)", "up-a"))).toBe("../a (2).txt");
+    expect(readFileSync(join(dest, "d (2)", "up-a"), "utf8")).toBe("from the archive");
+    // Within a renamed folder, and to an entry not renamed: as they were.
+    expect(readlinkSync(join(dest, "d (2)", "self-x"))).toBe("x");
+    expect(readlinkSync(join(dest, "kept"))).toBe("plain.txt");
+    expect(readlinkSync(join(dest, "to-dx"))).toBe("d (2)/x");
+    expect(readFileSync(join(dest, "a.txt"), "utf8")).toBe("already here");
+  });
+
+  test("here: a link reaching a renamed entry through another link follows it too", async () => {
+    // `l` reads as d/up/b.txt, but d/up leads back to the top: it reaches b.txt, renamed.
+    const path = await put("through.tar", makeTar([
+      { name: "b.txt", data: "from the archive" },
+      { name: "d", type: "5" }, { name: "d/up", type: "2", linkname: ".." },
+      { name: "l", type: "2", linkname: "d/up/b.txt" },
+    ]));
+    await Bun.write(join(dest, "b.txt"), "already here");
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(readFileSync(join(dest, "l"), "utf8")).toBe("from the archive");
+    expect(readFileSync(join(dest, "b.txt"), "utf8")).toBe("already here");
+    // A link at the top is published as a link, with its text.
+    expect(lstatSync(join(dest, "l")).isSymbolicLink()).toBe(true);
+  });
+
+  test("here: a chain of renamed links is followed as extracted, each rewritten only once all are resolved", async () => {
+    // t reaches d/x through s3 -> s2 -> s1 -> d, and every one of them is renamed.
+    const path = await put("chain.tar", makeTar([
+      { name: "d", type: "5" }, { name: "d/x", data: "from the archive" },
+      // Stored last link first: a listing that keeps creation order or reverses it then
+      // meets some link before one it is resolved through.
+      { name: "t", type: "2", linkname: "s3/x" }, { name: "s3", type: "2", linkname: "s2" },
+      { name: "s2", type: "2", linkname: "s1" }, { name: "s1", type: "2", linkname: "d" },
+    ]));
+    for (const taken of ["d", "s1", "s2", "s3"]) mkdirSync(join(dest, taken));
+    await Bun.write(join(dest, "d", "x"), "already here");
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(readFileSync(join(dest, "t"), "utf8")).toBe("from the archive");
+    for (const link of ["s1 (2)", "s2 (2)", "s3 (2)"]) expect(readFileSync(join(dest, link, "x"), "utf8")).toBe("from the archive");
+    expect(readFileSync(join(dest, "d", "x"), "utf8")).toBe("already here");
+  });
+
+  test("names for Extract here: free ones kept, taken ones numbered past the archive's own", () => {
+    const isDir = new Map([["a.txt", false], ["a (2).txt", false], ["d", true]]);
+    expect([...freeNames(["a.txt", "a (2).txt", "d"], isDir, new Set(["a.txt", "d", "d (2)"]))]).toEqual([
+      ["a (2).txt", "a (2).txt"], ["a.txt", "a (3).txt"], ["d", "d (3)"],
+    ]);
+  });
+
+  test("names for Extract here, compared as a case-insensitive filesystem does", () => {
+    const fold = (n: string) => n.normalize("NFC").toLowerCase();
+    const isDir = new Map([["A.txt", false], ["B (2).txt", false], ["b.txt", false]]);
+    // "A.txt" takes the place of the "a.txt" there; "b.txt" numbered past the archive's own "B (2).txt".
+    expect([...freeNames(["A.txt", "B (2).txt", "b.txt"], isDir, new Set(["a.txt", "B.TXT"]), fold)]).toEqual([
+      ["B (2).txt", "B (2).txt"], ["A.txt", "A (2).txt"], ["b.txt", "b (3).txt"],
+    ]);
+  });
+
+  test.skipIf(!caseInsensitiveTmp)("here, on a case-insensitive filesystem: a link to A.txt beside an a.txt follows the extracted file", async () => {
+    const path = await put("case.tar", makeTar([{ name: "A.txt", data: "from the archive" }, { name: "l", type: "2", linkname: "A.txt" }]));
+    await Bun.write(join(dest, "a.txt"), "already here");
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(readFileSync(join(dest, "l"), "utf8")).toBe("from the archive");
+    expect(readlinkSync(join(dest, "l"))).toBe("A (2).txt");
+  });
+
+  test("an archive's link check is linear: thousands of links are no work", () => {
+    const entries = Array.from({ length: 20_000 }, (_, i) => ({ name: `l${i}`, size: 0, type: "symlink" as const }));
+    const started = performance.now();
+    expect(entryThroughLink([...entries, { name: "plain.txt", size: 1, type: "file" }])).toBeNull();
+    expect(entryThroughLink([...entries, { name: "l7/x", size: 1, type: "file" }])).toBe("l7/x");
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  test("here: links that lead out of the archive's top are not kept; one to its top is, and lands on the folder", async () => {
+    await Bun.write(join(root, "secret"), "outside");
+    const path = await put("out.tar", makeTar([
+      { name: "f", data: "f" }, { name: "up", type: "2", linkname: "../secret" },
+      { name: "d", type: "5" }, { name: "d/up", type: "2", linkname: "../../secret" }, { name: "d/top", type: "2", linkname: ".." },
+    ]));
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(tree(dest)).toEqual(["d/", "d/top", "f"]);
+    expect(realpathSync(join(dest, "d", "top"))).toBe(realpathSync(dest));
   });
 
   test("links that stay inside are kept; ones that leave, and their chains, are not", async () => {
@@ -446,7 +580,7 @@ describe("the staging name taken over by someone else", () => {
   });
 
   test("an archive holding one folder, its emptied staging folder removed, leaves the name's new owner alone", async () => {
-    const path = await put("one.tar", makeTar([{ name: "app", type: "5" }, { name: "app/f", data: "f" }]));
+    const path = await put("app.tar", makeTar([{ name: "app", type: "5" }, { name: "app/f", data: "f" }]));
     const { reporter, occupied } = reoccupying();
     expect(await extractArchive(reporter, path, dest)).toBe(join(dest, "app"));
     expect(readFileSync(join(occupied(), "keep.txt"), "utf8")).toBe("someone else's");
@@ -523,7 +657,7 @@ describe("the staging name taken over by someone else", () => {
   });
 
   test("an archive holding one folder, its staging folder no longer empty, leaves it in place", async () => {
-    const path = await put("one.tar", makeTar([{ name: "app", type: "5" }, { name: "app/f", data: "f" }]));
+    const path = await put("app.tar", makeTar([{ name: "app", type: "5" }, { name: "app/f", data: "f" }]));
     let staging = "";
     const reporter = {
       ...ctx,
