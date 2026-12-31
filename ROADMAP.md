@@ -1,5 +1,19 @@
 # Roadmap
 
+## v0.21.0 — 2027-01-01
+
+Files handles archives beyond zip: extract RAR and 7z, compress to tar, tar.gz and 7z, set or enter a password, and extract right where you are. Copy and move show their items under a progress bar instead of raw command output.
+
+### New features
+- **An Archive submenu.** Extract here, Extract to "Name/" (named after the archive) and Extract to… come first, then Compress to zip, tar.gz or tar, and, with 7-Zip on the server, Compress to 7z and Compress with a password…
+- **More formats.** Bun reads and writes zip, tar and tar.gz on its own. With 7-Zip installed, RAR and 7z can be extracted and 7z created; RAR is offered only when that 7-Zip has a RAR decoder (on Ubuntu it is in the 7zip-rar package). Every archive's listing is checked before anything is written: names leading out of the folder, the number of entries, their size and the free space. An entry whose size is unknown is refused
+- **Archive passwords.** Extracting asks first whether the archive needs a password; a wrong one is said at once in the dialog, before any job starts. Compress with a password… takes it twice and makes a 7z (which hides the names inside too) or a zip (AES-256, opens in most tools). The password goes to 7-Zip on its standard input, never on a command line, and is never kept or logged
+- **Extract here** puts what is at the archive's top straight into the folder, each under a free name ("a (2).txt"), never replacing anything. **Extract to "Name/"** always makes that folder, and an archive that holds only a folder of the same name gives that folder rather than Name/Name
+- **A copy and move dialog you can read.** It shows where the items go, a bar counting them through with the current file underneath, and one row per item: waiting, working, done, failed with its reason, or not reached. It ends with a summary ("2 copied · 1 failed"); the raw output is behind Details
+- **System Doctor lists 7-Zip** as an optional tool, notes when it is too old (25.01 or newer is needed) or has no RAR decoder, and looks again each time it runs. Its dialog has Health and External tools tabs, is wider on a wide screen, and wraps explanations instead of cutting them off
+
+---
+
 ## v0.20.0 — 2026-12-30
 
 Files lets you choose its columns, sort and group however you like, select with a drag rectangle, and move files by dragging them onto a folder.
