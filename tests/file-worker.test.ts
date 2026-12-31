@@ -576,6 +576,18 @@ describe("archives through the worker", () => {
     expect(readdirSync(dest).sort()).toEqual(["photos", "photos.zip"]);
   });
 
+  test("extract here: the entries go straight into the folder beside what is there, and the job ends well", async () => {
+    const archive = join(dest, "loose.zip");
+    await Bun.write(archive, makeZip([{ name: "a.txt", data: "from the archive" }, { name: "b.txt", data: "b" }]));
+    await Bun.write(join(dest, "a.txt"), "already here");
+    const job = fakeJob();
+    // The result is the folder itself, which the check of the worker's word must accept.
+    expect(await extractAsOwner(job, archive, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here")).toBe(dest);
+    expect(readdirSync(dest).sort()).toEqual(["a (2).txt", "a.txt", "b.txt", "loose.zip"]);
+    expect(await Bun.file(join(dest, "a.txt")).text()).toBe("already here");
+    expect(await Bun.file(join(dest, "a (2).txt")).text()).toBe("from the archive");
+  });
+
   test("compress: the zip is written and named as in-process", async () => {
     const src = join(root, "music");
     mkdirSync(src);
