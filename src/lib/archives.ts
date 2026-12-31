@@ -1082,7 +1082,10 @@ async function publishExtracted(
     isDir.set(entry, info.isDirectory());
     if (info.isSymbolicLink()) isLink.add(entry);
   }
-  const names = freeNames(entries, isDir, new Set(await readdir(destDir)));
+  // Names compared as the destination's filesystem compares them: on a case-insensitive one
+  // (macOS's default) an "A.txt" from the archive takes the place of the "a.txt" there.
+  const fold = await nameFold(dirname(work));
+  const names = freeNames(entries, isDir, new Set(await readdir(destDir)), fold);
   const renamed = new Map([...names].filter(([from, to]) => from !== to));
   if (renamed.size > 0) await relink(work, renamed);
   let moved = 0;
@@ -1090,13 +1093,14 @@ async function publishExtracted(
     for (const entry of entries) {
       const path = join(work, entry);
       const name = names.get(entry)!;
-      if (isDir.get(entry)) {
-        await publishDir(path, destDir, name, { log: line => ctx.log(line) });
-      } else if (isLink.has(entry)) {
-        await publishLink(path, destDir, name, extensionOf(name));
-      } else {
-        await publishFile(path, destDir, name, extensionOf(name), { log: line => ctx.log(line) });
-      }
+      const published = isDir.get(entry)
+        ? await publishDir(path, destDir, name, { log: line => ctx.log(line) })
+        : isLink.has(entry)
+          ? await publishLink(path, destDir, name, extensionOf(name))
+          : await publishFile(path, destDir, name, extensionOf(name), { log: line => ctx.log(line) });
+      // Taken by something else since the names were decided: it went under the next free
+      // name, which the archive's links to it do not know.
+      if (basename(published) !== name) ctx.log(`${name} was taken meanwhile, so ${entry} went in as ${basename(published)}; links in the archive to it still say ${name}`);
       moved++;
     }
   } catch (err) {
@@ -1169,23 +1173,42 @@ function extensionOf(name: string): string {
 /**
  * The name each of `entries` takes in a folder holding `taken`: its own when that is free,
  * else the first free "name (2)", "name (3)"… (before a file's extension), as publishDir and
- * publishFile would pick, and never one another entry keeps or takes.
+ * publishFile would pick, and never one another entry keeps or takes. Names are compared
+ * through `fold`, as the folder's filesystem compares them (see nameFold).
  */
-export function freeNames(entries: readonly string[], isDir: ReadonlyMap<string, boolean>, taken: ReadonlySet<string>): Map<string, string> {
-  const used = new Set(taken);
+export function freeNames(
+  entries: readonly string[], isDir: ReadonlyMap<string, boolean>, taken: ReadonlySet<string>, fold: (name: string) => string = n => n,
+): Map<string, string> {
+  const used = new Set([...taken].map(fold));
   const names = new Map<string, string>();
-  for (const entry of entries) if (!used.has(entry)) { names.set(entry, entry); used.add(entry); }
+  for (const entry of entries) if (!used.has(fold(entry))) { names.set(entry, entry); used.add(fold(entry)); }
   for (const entry of entries) {
     if (names.has(entry)) continue;
     const ext = isDir.get(entry) ? "" : extensionOf(entry);
     const stem = ext ? entry.slice(0, -ext.length) : entry;
     let n = 2;
-    while (used.has(`${stem} (${n})${ext}`)) n++;
+    while (used.has(fold(`${stem} (${n})${ext}`))) n++;
     const name = `${stem} (${n})${ext}`;
     names.set(entry, name);
-    used.add(name);
+    used.add(fold(name));
   }
   return names;
+}
+
+/**
+ * How the filesystem holding `dir` (a folder of this job's own) compares names: a file made
+ * there under one spelling is looked up under another. Case-insensitive ones (macOS's
+ * default, also normalization-insensitive) fold case and Unicode form; others compare exactly.
+ */
+async function nameFold(dir: string): Promise<(name: string) => string> {
+  const probe = join(dir, "Case-Probe");
+  await Bun.write(probe, "");
+  try {
+    const insensitive = await lstat(join(dir, "cASE-pROBE")).then(() => true, () => false);
+    return insensitive ? name => name.normalize("NFC").toLowerCase() : name => name;
+  } finally {
+    await rm(probe, { force: true });
+  }
 }
 
 /**

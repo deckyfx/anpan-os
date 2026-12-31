@@ -58,6 +58,17 @@ function tree(dir: string, prefix = ""): string[] {
 
 const limits = (patch: Partial<ArchiveLimits>): ArchiveLimits => ({ ...DEFAULT_ARCHIVE_LIMITS, ...patch });
 
+/** Whether the temporary folder's filesystem ignores case (macOS's default does; tmpfs does not). */
+const caseInsensitiveTmp = (() => {
+  const probe = mkdtempSync(join(tmpdir(), "anpan-case-"));
+  try {
+    writeFileSync(join(probe, "Probe"), "");
+    return existsSync(join(probe, "pROBE"));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+})();
+
 describe("names", () => {
   test("entry names that leave the folder are refused, harmless ones pass", () => {
     for (const bad of ["../x", "a/../../x", "/etc/passwd", "..\\x", "a\\..\\..\\x", "\\x", "C:\\x", "c:x", "a\0b", ""]) {
@@ -362,6 +373,23 @@ describe("extract", () => {
     expect([...freeNames(["a.txt", "a (2).txt", "d"], isDir, new Set(["a.txt", "d", "d (2)"]))]).toEqual([
       ["a (2).txt", "a (2).txt"], ["a.txt", "a (3).txt"], ["d", "d (3)"],
     ]);
+  });
+
+  test("names for Extract here, compared as a case-insensitive filesystem does", () => {
+    const fold = (n: string) => n.normalize("NFC").toLowerCase();
+    const isDir = new Map([["A.txt", false], ["B (2).txt", false], ["b.txt", false]]);
+    // "A.txt" takes the place of the "a.txt" there; "b.txt" numbered past the archive's own "B (2).txt".
+    expect([...freeNames(["A.txt", "B (2).txt", "b.txt"], isDir, new Set(["a.txt", "B.TXT"]), fold)]).toEqual([
+      ["B (2).txt", "B (2).txt"], ["A.txt", "A (2).txt"], ["b.txt", "b (3).txt"],
+    ]);
+  });
+
+  test.skipIf(!caseInsensitiveTmp)("here, on a case-insensitive filesystem: a link to A.txt beside an a.txt follows the extracted file", async () => {
+    const path = await put("case.tar", makeTar([{ name: "A.txt", data: "from the archive" }, { name: "l", type: "2", linkname: "A.txt" }]));
+    await Bun.write(join(dest, "a.txt"), "already here");
+    await extractArchive(ctx, path, dest, DEFAULT_ARCHIVE_LIMITS, "/", null, "here");
+    expect(readFileSync(join(dest, "l"), "utf8")).toBe("from the archive");
+    expect(readlinkSync(join(dest, "l"))).toBe("A (2).txt");
   });
 
   test("an archive's link check is linear: thousands of links are no work", () => {
